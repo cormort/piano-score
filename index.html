@@ -24,7 +24,7 @@ aside{display:flex;flex-direction:column;gap:14px}
 .row{display:flex;flex-wrap:wrap;gap:8px}
 button,.file{font:inherit;font-size:16px;min-height:44px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 button.main,.file.main{background:var(--acc);color:var(--accInk);border-color:var(--acc);font-weight:500}
-button:disabled{opacity:.45;cursor:not-allowed}
+button:disabled,.file:has(input:disabled){opacity:.45;cursor:not-allowed}
 button:focus-visible,.file:focus-within,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 .file input{position:absolute;opacity:0;width:1px;height:1px}
 button.rec{background:#c62828;border-color:#c62828;color:#fff}
