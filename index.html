@@ -481,7 +481,7 @@ async function toggleRec() {
     $('recBtn').textContent = '● 錄音'; $('recBtn').classList.remove('rec');
     try {
       const buf = await new Blob(chunks, { type: chunks[0]?.type }).arrayBuffer();
-      if ($('title').value === '未命名樂曲') $('title').value = '錄音 ' + new Date().toLocaleDateString('zh-TW');
+      newSource('錄音 ' + new Date().toLocaleDateString('zh-TW'));
       transcribe(await decodeToMono(buf), '錄音');
     } catch (e) { setStatus('錄音讀取失敗：' + (e.message || e), true); }
   };
@@ -496,13 +496,13 @@ async function toggleRec() {
 $('recBtn').addEventListener('click', toggleRec);
 $('fileIn').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
-  if ($('title').value === '未命名樂曲' || $('title').value === '小星星（範例）') $('title').value = f.name.replace(/\.[^.]+$/, '');
+  newSource(f.name.replace(/\.[^.]+$/, ''));
   setStatus('讀取音檔…');
   try { transcribe(await decodeToMono(await f.arrayBuffer()), f.name); }
   catch (err) { setStatus('這個檔案讀不出聲音，請改用 mp3、wav 或 m4a。', true); }
   e.target.value = '';
 });
-$('demoBtn').addEventListener('click', () => { $('title').value = '小星星（範例）'; transcribe(demoAudio(), '範例旋律'); });
+$('demoBtn').addEventListener('click', () => { newSource('小星星（範例）'); transcribe(demoAudio(), '範例旋律'); });
 $('autoBpm').addEventListener('click', () => { if (rawNotes.length) { $('bpm').value = estimateBpm(rawNotes); render(); } });
 for (const id of ['bpm','meter','key','grid','split','perLine','title']) $(id).addEventListener('change', render);
 $('title').addEventListener('input', () => { clearTimeout(window.__tt); window.__tt = setTimeout(render, 400); });
@@ -513,7 +513,20 @@ $('midBtn').addEventListener('click', () => save(fileBase() + '.mid', toMidi(sco
 $('playBtn').addEventListener('click', play);
 
 // 還沒有樂譜時，先畫一張空白大譜表
-if (window.ABCJS) ABCJS.renderAbc('paper', 'X:1\nM:4/4\nL:1/4\nK:C\n%%score {RH LH}\nV:RH clef=treble\nV:LH clef=bass\n[V:RH] x4 | x4 | x4 | x4 |\n[V:LH] x4 | x4 | x4 | x4 |\n', { responsive: 'resize', staffwidth: 760 });
+function blankSheet() {
+  ABCJS.renderAbc('paper', 'X:1\nM:4/4\nL:1/4\nK:C\n%%score {RH LH}\nV:RH clef=treble\nV:LH clef=bass\n[V:RH] x4 | x4 | x4 | x4 |\n[V:LH] x4 | x4 | x4 | x4 |\n', { responsive: 'resize', staffwidth: 760 });
+  $('empty').hidden = false; $('info').textContent = '';
+  for (const id of ['printBtn','xmlBtn','midBtn','playBtn']) $(id).disabled = true;
+}
+// 換一個新的聲音來源：標題跟著換，上一首的譜與設定的自動值清掉
+function newSource(title) {
+  if (player) play();
+  frames = onsets = score = null; rawNotes = [];
+  $('title').value = title;
+  $('key').value = 'auto';
+  if (window.ABCJS) blankSheet();
+}
+if (window.ABCJS) blankSheet();
 else setStatus('畫譜程式沒有載入，請檢查網路後重新整理。', true);
 
 window.__test = { transcribe, demoAudio, get score() { return score; }, toAbc, toMusicXml, toMidi, printHtml, get rawNotes() { return rawNotes; } };
