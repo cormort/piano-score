@@ -41,6 +41,7 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
 .tools .info{margin-left:auto;font-size:14px;color:var(--soft)}
 #sheet{background:#fff;color:#000;border-radius:4px;box-shadow:0 2px 14px rgba(0,0,0,.18);padding:clamp(14px,4vw,48px) clamp(10px,3.5vw,44px);aspect-ratio:210/297}
 #paper svg{display:block;width:100%;height:auto}
+#paper .abcjs-notehead{cursor:pointer}#paper .sel{fill:#d32f2f}
 #paper .abcjs-title{font-family:"Noto Serif TC",serif}
 .empty{color:#666;font-size:15px;text-align:center;margin-top:6px}
 [hidden]{display:none!important}
@@ -69,6 +70,7 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
   body,main{background:#fff;display:block;padding:0;margin:0}
   #sheet{box-shadow:none;padding:0;aspect-ratio:auto;overflow:visible;border-radius:0}
   #paper svg{break-inside:avoid}
+  #paper .sel{fill:#000}
 }
 </style>
 </head>
@@ -95,7 +97,7 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
   <div class="row">
     <button id="homeBtn" type="button">⏮ 回開頭</button>
     <button id="undoBtn" type="button" disabled>↶ 復原</button>
-    <button id="clearBtn" type="button">清除重來</button>
+    <button id="clearBtn" type="button">清除音符</button>
     <label class="inl">音域<select id="oct"><option value="1">C1–C3</option><option value="2">C2–C4</option><option value="3" selected>C3–C5</option><option value="4">C4–C6</option><option value="5">C5–C7</option></select></label>
     <span class="note" id="pos"></span>
   </div>
@@ -136,6 +138,7 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
     <button id="xmlBtn" type="button" disabled>下載 MusicXML</button>
     <button id="midBtn" type="button" disabled>下載 MIDI</button>
     <button id="playBtn" type="button" disabled>▶ 播放音符</button>
+    <button id="delBtn" type="button" disabled>⌫ 刪除選取的音</button>
     <span class="info" id="info"></span>
   </div>
   <p class="note" id="printNote" hidden>在 Claude 裡預覽時無法直接開啟列印視窗：按「列印」會下載一個列印檔，打開後會跳出列印視窗，也可在那裡另存成 PDF。</p>
@@ -336,7 +339,7 @@ function buildScore() {
         const parts = splitLen(take);
         parts.forEach((l, i) => {
           const last = left - take === 0 && i === parts.length - 1;
-          measures[b].push({ len: l, ps: g.ps, tieOut: !!g.ps && !last, tieIn: !!g.ps && !(s === g.s && i === 0) });
+          measures[b].push({ s: g.s, len: l, ps: g.ps, tieOut: !!g.ps && !last, tieIn: !!g.ps && !(s === g.s && i === 0) });
         });
         s += take; left -= take;
       }
@@ -386,7 +389,8 @@ function render() {
   score = buildScore();
   const abc = toAbc(score);
   $('empty').hidden = true;
-  ABCJS.renderAbc('paper', abc, { responsive: 'resize', staffwidth: 760, oneSvgPerLine: true, paddingtop: 0, paddingbottom: 10, paddingleft: 0, paddingright: 4, format: { titlefont: '"Noto Serif TC" 22', tempofont: '"Noto Sans TC" 12' } });
+  ABCJS.renderAbc('paper', abc, { add_classes: true, responsive: 'resize', staffwidth: 760, oneSvgPerLine: true, paddingtop: 0, paddingbottom: 10, paddingleft: 0, paddingright: 4, format: { titlefont: '"Noto Serif TC" 22', tempofont: '"Noto Sans TC" 12' } });
+  select(null);
   const keyLabel = KEYS.find(k => k[0] === score.fifths)[1];
   $('info').textContent = `${score.bars} 小節 · ${score.notes.length} 個音 · ${keyLabel}${$('key').value === 'auto' ? '（自動）' : ''}`;
   for (const id of ['printBtn','xmlBtn','midBtn','playBtn']) $(id).disabled = false;
@@ -560,8 +564,47 @@ function undo() {
   ({ rawNotes, origin, cursor } = u);
   $('title').value = u.title; $('bpm').value = u.bpm; $('key').value = u.key;
   frames = onsets = null; // 靈敏度只對剛辨識完的音檔有意義
+  redraw();
+}
+function redraw() {
   if (rawNotes.length) render(); else { score = null; blankSheet(); }
   showPos();
+}
+
+/* 點譜上的符頭選取，再刪除 */
+let selected = null; // { s, p }：起音位置（十六分音符）與音高
+// 畫面上每個符頭對回譜裡的哪個音：同一聲部的音符順序相同，和弦內由低到高就是由下到上
+function heads() {
+  return score ? score.staffs.flatMap((measures, v) => {
+    const els = $('paper').querySelectorAll(`.abcjs-note.abcjs-v${v}`);
+    return measures.flat().filter(it => it.ps).flatMap((it, i) =>
+      [...els[i].querySelectorAll('.abcjs-notehead')].map(el => ({ el, r: el.getBoundingClientRect() }))
+        .sort((a, b) => b.r.top + b.r.height / 2 - a.r.top - a.r.height / 2)
+        .map((h, j) => ({ ...h, s: it.s, p: it.ps[j] })));
+  }) : [];
+}
+function select(n) {
+  selected = n;
+  $('delBtn').disabled = !n;
+  for (const h of heads()) h.el.classList.toggle('sel', !!n && h.s === n.s && h.p === n.p); // 連結線接著的幾個符頭是同一個音
+}
+function deleteSelected() {
+  if (!selected || working || live) return;
+  if (player) player.stop();
+  remember();
+  adopt();
+  const { s, p } = selected, { grid } = score, u = unit();
+  rawNotes = rawNotes.filter(n => n.p !== p || Math.round((n.t - origin) / u / grid) * grid !== s);
+  selected = null; $('delBtn').disabled = true;
+  redraw();
+}
+function clearNotes() {
+  if (working || live || !rawNotes.length) return;
+  if (player) player.stop();
+  remember();
+  rawNotes = []; origin = null; cursor = 0; chordAt = null; frames = onsets = null;
+  redraw();
+  setStatus('音符已清除，按「復原」可以救回來。');
 }
 // 接手目前的譜：音檔轉出來的就接在後面寫，空白的就從第一小節開始
 function adopt() {
@@ -640,13 +683,13 @@ async function toggleLive() {
   for (const id of LOCKED) $(id).disabled = true;
   $('liveBtn').textContent = '■ 停止寫譜'; $('liveBtn').classList.add('rec');
 }
-const LOCKED = ['bpm','autoBpm','meter','kMode','homeBtn','undoBtn','clearBtn','recBtn','fileIn','demoBtn','playBtn'];
+const LOCKED = ['bpm','autoBpm','meter','kMode','homeBtn','undoBtn','clearBtn','delBtn','recBtn','fileIn','demoBtn','playBtn'];
 function stopLive() {
   for (const src of [...held.keys()]) noteOff(src);
   const { notes, from, u, M, timer, stopSound } = live;
   clearInterval(timer); stopSound?.(); live = null;
   for (const id of LOCKED) $(id).disabled = false;
-  $('playBtn').disabled = !score;
+  $('playBtn').disabled = !score; $('delBtn').disabled = !selected;
   $('liveBtn').textContent = '● 開始寫譜'; $('liveBtn').classList.remove('rec');
   if (!notes.length) { undoStack.pop(); setStatus('沒有彈到音，譜沒有變。'); showPos(); return; }
   const end = Math.max(...notes.map(n => n.t + n.d)) / u;
@@ -685,7 +728,7 @@ function setMode() {
   const step = $('kMode').value === 'step';
   $('stepUi').hidden = !step; $('liveUi').hidden = step; chordAt = null;
   $('kHint').textContent = step
-    ? '選音值再按琴鍵，一次寫一個音；同時按住幾個鍵就是和弦（滑鼠可按「後退」再疊音）。按 Backspace 復原。'
+    ? '選音值再按琴鍵，一次寫一個音；同時按住幾個鍵就是和弦（滑鼠可按「後退」再疊音）。寫錯按 Backspace 復原，或點譜上的音符再刪除。'
     : '平常按琴鍵只出聲。按「開始寫譜」會先數一小節預備拍，跟著節拍彈，停止後寫進譜裡；速度與拍號在「譜面設定」調。想左右手分開彈，先彈一手，按「回開頭」再彈另一手。';
 }
 
@@ -706,7 +749,9 @@ addEventListener('pointermove', e => { // 滑奏；逐音輸入時手滑不該�
 for (const t of ['pointerup','pointercancel']) addEventListener(t, e => noteOff('p' + e.pointerId));
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('select,textarea,input:not([type=radio],[type=checkbox],[type=range])')) return;
-  if (e.code === 'Backspace') { e.preventDefault(); if (!e.repeat) undo(); return; }
+  if (e.code === 'Backspace') { e.preventDefault(); if (!e.repeat) selected ? deleteSelected() : undo(); return; }
+  if (e.code === 'Delete') { deleteSelected(); return; }
+  if (e.code === 'Escape') { select(null); return; }
   const i = CODES.indexOf(e.code);
   if (i < 0) return;
   e.preventDefault();
@@ -721,7 +766,13 @@ $('backBtn').addEventListener('click', () => moveCursor(-stepLen()));
 $('restBtn').addEventListener('click', () => moveCursor(stepLen()));
 $('homeBtn').addEventListener('click', () => moveCursor(-Infinity));
 $('undoBtn').addEventListener('click', undo);
-$('clearBtn').addEventListener('click', () => { if (!working) { newSource('未命名樂曲'); setStatus('已清除，按「復原」可以救回來。'); } });
+$('clearBtn').addEventListener('click', clearNotes);
+$('delBtn').addEventListener('click', deleteSelected);
+$('paper').addEventListener('click', e => { // 符頭很小：點在附近 14px 內就算
+  if (working || live) return;
+  const near = heads().map(h => ({ ...h, d: Math.hypot(h.r.left + h.r.width / 2 - e.clientX, h.r.top + h.r.height / 2 - e.clientY) })).sort((a, b) => a.d - b.d)[0];
+  select(near && near.d <= 14 ? { s: near.s, p: near.p } : null);
+});
 $('meter').addEventListener('change', showPos);
 setMode(); labelKeys();
 
@@ -800,6 +851,7 @@ $('playBtn').addEventListener('click', play);
 // 還沒有樂譜時，先畫一張空白大譜表
 function blankSheet() {
   ABCJS.renderAbc('paper', 'X:1\nM:4/4\nL:1/4\nK:C\n%%score {RH LH}\nV:RH clef=treble\nV:LH clef=bass\n[V:RH] x4 | x4 | x4 | x4 |\n[V:LH] x4 | x4 | x4 | x4 |\n', { responsive: 'resize', staffwidth: 760 });
+  selected = null; $('delBtn').disabled = true;
   $('empty').hidden = false; $('info').textContent = '';
   for (const id of ['printBtn','xmlBtn','midBtn','playBtn']) $(id).disabled = true;
 }
