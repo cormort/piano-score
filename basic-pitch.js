@@ -41,22 +41,27 @@ class BasicPitch {
     async evaluateSingleFrame(reshapedInput, batchNumber) {
         const model = await this.model;
         const singleBatch = tf.slice(reshapedInput, batchNumber, 1);
-        const results = model.execute(singleBatch, [
-            OUTPUT_TO_TENSOR_NAME.frames,
-            OUTPUT_TO_TENSOR_NAME.onsets,
-            OUTPUT_TO_TENSOR_NAME.contours,
-        ]);
-        return [results[0], results[1], results[2]];
+        try {
+            const results = model.execute(singleBatch, [
+                OUTPUT_TO_TENSOR_NAME.frames,
+                OUTPUT_TO_TENSOR_NAME.onsets,
+                OUTPUT_TO_TENSOR_NAME.contours,
+            ]);
+            return [results[0], results[1], results[2]];
+        }
+        finally {
+            singleBatch.dispose();
+        }
     }
     async prepareData(singleChannelAudioData) {
-        const wavSamples = tf.concat1d([
-            tf.zeros([Math.floor(OVERLAP_LENGTH_FRAMES / 2)], 'float32'),
-            tf.tensor(singleChannelAudioData),
-        ]);
-        return [
-            tf.expandDims(tf.signal.frame(wavSamples, AUDIO_N_SAMPLES, HOP_SIZE, true, 0), -1),
-            singleChannelAudioData.length,
-        ];
+        const framed = tf.tidy(() => {
+            const wavSamples = tf.concat1d([
+                tf.zeros([Math.floor(OVERLAP_LENGTH_FRAMES / 2)], 'float32'),
+                tf.tensor(singleChannelAudioData),
+            ]);
+            return tf.expandDims(tf.signal.frame(wavSamples, AUDIO_N_SAMPLES, HOP_SIZE, true, 0), -1);
+        });
+        return [framed, singleChannelAudioData.length];
     }
     unwrapOutput(result) {
         let rawOutput = result;
@@ -83,24 +88,45 @@ class BasicPitch {
         const [reshapedInput, audioOriginalLength] = await this.prepareData(singleChannelAudioData);
         const nOutputFramesOriginal = Math.floor(audioOriginalLength * (ANNOTATIONS_FPS / AUDIO_SAMPLE_RATE));
         let calculatedFrames = 0;
-        for (let i = 0; i < reshapedInput.shape[0]; ++i) {
-            percentCallback(i / reshapedInput.shape[0]);
-            const [resultingFrames, resultingOnsets, resultingContours] = await this.evaluateSingleFrame(reshapedInput, i);
-            let unwrappedResultingFrames = this.unwrapOutput(resultingFrames);
-            let unwrappedResultingOnsets = this.unwrapOutput(resultingOnsets);
-            let unwrappedResultingContours = this.unwrapOutput(resultingContours);
-            const calculatedFramesTmp = unwrappedResultingFrames.shape[0];
-            if (calculatedFrames >= nOutputFramesOriginal) {
-                continue;
+        try {
+            for (let i = 0; i < reshapedInput.shape[0]; ++i) {
+                percentCallback(i / reshapedInput.shape[0]);
+                const [resultingFrames, resultingOnsets, resultingContours] = await this.evaluateSingleFrame(reshapedInput, i);
+                let unwrappedResultingFrames = this.unwrapOutput(resultingFrames);
+                let unwrappedResultingOnsets = this.unwrapOutput(resultingOnsets);
+                let unwrappedResultingContours = this.unwrapOutput(resultingContours);
+                resultingFrames.dispose();
+                resultingOnsets.dispose();
+                resultingContours.dispose();
+                try {
+                    const calculatedFramesTmp = unwrappedResultingFrames.shape[0];
+                    if (calculatedFrames >= nOutputFramesOriginal) {
+                        continue;
+                    }
+                    if (calculatedFramesTmp + calculatedFrames >= nOutputFramesOriginal) {
+                        const framesToOutput = nOutputFramesOriginal - calculatedFrames;
+                        const prevFrames = unwrappedResultingFrames;
+                        const prevOnsets = unwrappedResultingOnsets;
+                        const prevContours = unwrappedResultingContours;
+                        unwrappedResultingFrames = prevFrames.slice([0, 0], [framesToOutput, -1]);
+                        unwrappedResultingOnsets = prevOnsets.slice([0, 0], [framesToOutput, -1]);
+                        unwrappedResultingContours = prevContours.slice([0, 0], [framesToOutput, -1]);
+                        prevFrames.dispose();
+                        prevOnsets.dispose();
+                        prevContours.dispose();
+                    }
+                    calculatedFrames += calculatedFramesTmp;
+                    onComplete(await unwrappedResultingFrames.array(), await unwrappedResultingOnsets.array(), await unwrappedResultingContours.array());
+                }
+                finally {
+                    unwrappedResultingFrames.dispose();
+                    unwrappedResultingOnsets.dispose();
+                    unwrappedResultingContours.dispose();
+                }
             }
-            if (calculatedFramesTmp + calculatedFrames >= nOutputFramesOriginal) {
-                const framesToOutput = nOutputFramesOriginal - calculatedFrames;
-                unwrappedResultingFrames = unwrappedResultingFrames.slice([0, 0], [framesToOutput, -1]);
-                unwrappedResultingOnsets = unwrappedResultingOnsets.slice([0, 0], [framesToOutput, -1]);
-                unwrappedResultingContours = unwrappedResultingContours.slice([0, 0], [framesToOutput, -1]);
-            }
-            calculatedFrames += calculatedFramesTmp;
-            onComplete(await unwrappedResultingFrames.array(), await unwrappedResultingOnsets.array(), await unwrappedResultingContours.array());
+        }
+        finally {
+            reshapedInput.dispose();
         }
         percentCallback(1.0);
     }
