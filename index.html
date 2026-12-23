@@ -43,10 +43,29 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
 #paper svg{display:block;width:100%;height:auto}
 #paper .abcjs-title{font-family:"Noto Serif TC",serif}
 .empty{color:#666;font-size:15px;text-align:center;margin-top:6px}
+[hidden]{display:none!important}
+.kbd{grid-column:1/-1}
+.kbd .row{align-items:center;margin-bottom:10px}
+.kbd .grp{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.kbd label.inl{display:inline-flex;align-items:center;gap:6px;font-size:15px;white-space:nowrap}
+.kbd select{width:auto}
+.vals{display:flex;flex-wrap:wrap;gap:4px;border:0;margin:0;padding:0}
+.vals label{position:relative;display:inline-flex;align-items:center;min-height:44px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;font-size:15px;cursor:pointer}
+.vals input{position:absolute;opacity:0}
+.vals label:has(:checked){background:var(--acc);color:var(--accInk);border-color:var(--acc)}
+.vals label:has(:focus-visible){outline:3px solid var(--acc);outline-offset:2px}
+.kscroll{overflow-x:auto}
+#keys{position:relative;display:flex;height:150px;min-width:1190px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
+@media(max-width:860px){#keys{min-width:1976px}}
+.k{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;font-size:11px;line-height:1.3;padding-bottom:5px;border:1px solid #9aa0ab;border-radius:0 0 5px 5px}
+.k.w{flex:1;background:#fff;color:#555}
+.k.b{position:absolute;top:0;height:62%;width:1.2%;background:#1b1d22;color:#fff;border-color:#000;z-index:1}
+.k b{color:#2448d8}.k.b b{color:#a9bcff}.k.down b{color:inherit}.k span,.k b{pointer-events:none}
+.k.down{background:#7d9bff;color:#0d1530}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 @media print{
   @page{size:A4;margin:14mm 12mm}
-  header,aside,.tools,.empty,.note{display:none!important}
+  header,aside,.kbd,.tools,.empty,.note{display:none!important}
   body,main{background:#fff;display:block;padding:0;margin:0}
   #sheet{box-shadow:none;padding:0;aspect-ratio:auto;overflow:visible;border-radius:0}
   #paper svg{break-inside:avoid}
@@ -56,9 +75,34 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
 <body>
 <header><div>
   <h1>聽音寫鋼琴譜</h1>
-  <p>錄一段彈奏或上傳音檔，在瀏覽器裡辨識出音符，排成鋼琴大譜表，印在 A4 上。聲音不會離開你的電腦。</p>
+  <p>錄一段彈奏、上傳音檔，或直接彈畫面上的鋼琴，在瀏覽器裡排成鋼琴大譜表，印在 A4 上。聲音不會離開你的電腦。</p>
 </div></header>
 <main>
+<section class="box kbd">
+  <h2>彈琴寫譜</h2>
+  <div class="row">
+    <label class="inl">方式<select id="kMode"><option value="live">即時彈奏（跟節拍）</option><option value="step">逐音輸入（選音值）</option></select></label>
+    <div class="grp" id="liveUi">
+      <button id="liveBtn" class="main" type="button">● 開始寫譜</button>
+      <label class="inl"><input id="click" type="checkbox" checked>節拍器</label>
+    </div>
+    <div class="grp" id="stepUi" hidden>
+      <fieldset class="vals" id="vals" aria-label="音值"><label><input type="radio" name="kval" value="16">全</label><label><input type="radio" name="kval" value="12">附點二分</label><label><input type="radio" name="kval" value="8">二分</label><label><input type="radio" name="kval" value="6">附點四分</label><label><input type="radio" name="kval" value="4" checked>四分</label><label><input type="radio" name="kval" value="3">附點八分</label><label><input type="radio" name="kval" value="2">八分</label><label><input type="radio" name="kval" value="1">十六分</label></fieldset>
+      <button id="backBtn" type="button">◀ 後退</button>
+      <button id="restBtn" type="button">休止／前進 ▶</button>
+    </div>
+  </div>
+  <div class="row">
+    <button id="homeBtn" type="button">⏮ 回開頭</button>
+    <button id="undoBtn" type="button" disabled>↶ 復原</button>
+    <button id="clearBtn" type="button">清除重來</button>
+    <label class="inl">音域<select id="oct"><option value="1">C1–C3</option><option value="2">C2–C4</option><option value="3" selected>C3–C5</option><option value="4">C4–C6</option><option value="5">C5–C7</option></select></label>
+    <span class="note" id="pos"></span>
+  </div>
+  <div class="kscroll" id="kscroll"><div id="keys" role="group" aria-label="88 鍵鋼琴，可用滑鼠、觸控或電腦鍵盤 Z 到 M、Q 到 I 彈奏"></div></div>
+  <p class="note" id="kHint" style="margin-top:8px"></p>
+  <p class="note" id="pianoInfo" role="status">載入鋼琴音色…</p>
+</section>
 <aside>
   <div class="box">
     <h2>1. 聲音來源</h2>
@@ -95,7 +139,7 @@ section.sheet-wrap{display:flex;flex-direction:column;gap:12px}
     <span class="info" id="info"></span>
   </div>
   <p class="note" id="printNote" hidden>在 Claude 裡預覽時無法直接開啟列印視窗：按「列印」會下載一個列印檔，打開後會跳出列印視窗，也可在那裡另存成 PDF。</p>
-  <div id="sheet"><div id="paper"></div><p class="empty" id="empty">錄音或上傳音檔後，樂譜會出現在這裡。</p></div>
+  <div id="sheet"><div id="paper"></div><p class="empty" id="empty">錄音、上傳音檔或彈琴寫譜後，樂譜會出現在這裡。</p></div>
 </section>
 </main>
 
@@ -108,6 +152,9 @@ const $ = id => document.getElementById(id);
 const framed = window.top !== window.self;
 const SR = 22050;
 let frames = null, onsets = null, rawNotes = [], score = null, model = null, player = null;
+// 彈琴寫譜：origin＝第一小節的秒數（null 表示音檔來源，以第一個音為準），cursor＝下一個音的位置（十六分音符）
+let origin = null, cursor = 0, working = false, live = null;
+const undoStack = [];
 
 /* ---------- 選單 ---------- */
 const KEYS = [[-6,'G♭ 大調／e♭ 小調（6♭）','Gb'],[-5,'D♭ 大調／b♭ 小調（5♭）','Db'],[-4,'A♭ 大調／f 小調（4♭）','Ab'],[-3,'E♭ 大調／c 小調（3♭）','Eb'],[-2,'B♭ 大調／g 小調（2♭）','Bb'],[-1,'F 大調／d 小調（1♭）','F'],[0,'C 大調／a 小調','C'],[1,'G 大調／e 小調（1♯）','G'],[2,'D 大調／b 小調（2♯）','D'],[3,'A 大調／f♯ 小調（3♯）','A'],[4,'E 大調／c♯ 小調（4♯）','E'],[5,'B 大調／g♯ 小調（5♯）','B'],[6,'F♯ 大調／d♯ 小調（6♯）','F#']];
@@ -180,7 +227,8 @@ function decodeNotes() {
 }
 
 function busy(b) {
-  $('demoBtn').disabled = $('fileIn').disabled = $('recBtn').disabled = b;
+  working = b;
+  $('demoBtn').disabled = $('fileIn').disabled = $('recBtn').disabled = $('liveBtn').disabled = b;
   if (!b) setProg(1);
 }
 
@@ -249,18 +297,20 @@ function buildScore() {
   const split = +$('split').value;
   const fifths = $('key').value === 'auto' ? detectKey(rawNotes) : +$('key').value;
   const u = 60 / bpm / 4;
-  const t0 = rawNotes[0].t;
+  const t0 = origin ?? rawNotes[0].t;
   const seen = new Set(), q = [];
   for (const n of rawNotes) {
     const s = Math.round((n.t - t0) / u / grid) * grid;
     const d = Math.max(grid, Math.round(n.d / u / grid) * grid);
     const k = s + ':' + n.p;
     if (seen.has(k)) continue;
-    seen.add(k); q.push({ p: n.p, s, d, a: n.a });
+    seen.add(k); q.push({ p: n.p, s, d, a: n.a, step: n.step });
   }
   // 最後一個音的尾巴常被估長：超出最後一小節不到一拍就截掉，不另開一小節
   const end = Math.max(...q.map(n => n.s + n.d));
-  const bars = Math.max(1, Math.ceil((end - 4) / M), Math.ceil((Math.max(...q.map(n => n.s)) + 1) / M));
+  // （逐音輸入的長度是使用者選的，不截）
+  const slack = q.some(n => n.step && n.s + n.d === end) ? 0 : 4;
+  const bars = Math.max(1, Math.ceil((end - slack) / M), Math.ceil((Math.max(...q.map(n => n.s)) + 1) / M));
   for (const n of q) n.d = Math.min(n.d, bars * M - n.s);
   const staffs = [q.filter(n => n.p >= split), q.filter(n => n.p < split)].map(ns => {
     // 同一時間起音的音合成和弦；長度不超過下一個起音
@@ -424,26 +474,251 @@ function printHtml() {
   return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>${esc(score.title)}</title><style>@page{size:A4;margin:14mm 12mm}body{margin:0;background:#fff}main{max-width:186mm;margin:0 auto}svg{display:block;width:100%;height:auto;break-inside:avoid}p{font:13px sans-serif;color:#666}@media print{p{display:none}}</style></head><body><p>列印視窗沒有跳出來的話，按 Ctrl+P（Mac 按 ⌘P）。</p><main>${svgs}</main><script>addEventListener('load',()=>setTimeout(()=>print(),300))<\/script></body></html>`;
 }
 
-/* ---------- 播放轉出的音符 ---------- */
-function play() {
-  if (player) { player.close(); player = null; $('playBtn').textContent = '▶ 播放音符'; return; }
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const ac = player = new AC();
-  const u = 60 / score.bpm / 4, t0 = ac.currentTime + 0.1;
-  const out = ac.createGain(); out.gain.value = 0.18; out.connect(ac.destination);
-  let endT = 0;
-  for (const n of score.notes) {
-    const st = t0 + n.s * u, dur = Math.max(0.12, n.d * u);
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.type = 'triangle'; o.frequency.value = 440 * 2 ** ((n.p - 69) / 12);
-    g.gain.setValueAtTime(0, st); g.gain.linearRampToValueAtTime(0.5 + n.a * 0.5, st + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.001, st + dur + 0.25);
-    o.connect(g).connect(out); o.start(st); o.stop(st + dur + 0.3);
-    endT = Math.max(endT, st + dur + 0.3);
-  }
-  $('playBtn').textContent = '■ 停止';
-  setTimeout(() => { if (player === ac) { ac.close(); player = null; $('playBtn').textContent = '▶ 播放音符'; } }, (endT - ac.currentTime) * 1000 + 200);
+/* ---------- 鋼琴音色 ---------- */
+// 與 chiptune-audio 的「真實錄音取樣／平台鋼琴」同一套引擎與錄音（Salamander Grand Piano V3），直接從它的網站載入。
+// ponytail: 只抓一層力度（約 4 MB，全部 8 層要 32 MB）；要接有力度的 MIDI 鍵盤時再加層。
+const PIANO_SITE = 'https://cormort.github.io/chiptune-audio/';
+let ac = null, out = null, sampler = null;
+function audio() {
+  if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); out = ac.createGain(); out.gain.value = 0.7; out.connect(ac.destination); }
+  return ac;
 }
+const pianoReady = (async () => {
+  try {
+    const { SampledInstruments, SAMPLE_LIBRARY } = await import(PIANO_SITE + 'src/samples.js');
+    const g = SAMPLE_LIBRARY.grand, at = b => new URL(b, PIANO_SITE).href, notes = {};
+    for (const [m, ls] of Object.entries(g.notes)) notes[m] = [ls.findLast(l => l.vel <= 0.8)];
+    sampler = new SampledInstruments(audio, () => out);
+    const hit = await sampler.load({ ...g, name: 'grand', base: at(g.base), notes, release: { ...g.release, base: at(g.release.base) } },
+      { onProgress: (d, n) => { $('pianoInfo').textContent = `載入鋼琴音色… ${d}/${n}`; } });
+    if (!hit.notes.length) throw new Error('沒有抓到任何樣本');
+    $('pianoInfo').textContent = '鋼琴音色：Salamander Grand Piano V3，Alexander Holm（CC BY 3.0）';
+  } catch (e) {
+    console.warn(e);
+    $('pianoInfo').textContent = '鋼琴錄音抓不到（離線？），先用簡單的合成音代替；寫譜功能不受影響。';
+  }
+})();
+// 彈一個音；when／dur 省略＝現在開始、按到 release() 為止
+function pianoNote(p, vel, when, dur) {
+  const ctx = audio();
+  if (ctx.state === 'suspended') ctx.resume();
+  const v = sampler?.playNote('grand', p, { vel, when, dur });
+  if (v) return v;
+  const st = when ?? ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = 'triangle'; o.frequency.value = 440 * 2 ** ((p - 69) / 12);
+  g.gain.setValueAtTime(0, st); g.gain.linearRampToValueAtTime(vel * 0.3, st + 0.01);
+  o.connect(g).connect(out); o.start(st);
+  const release = (at = ctx.currentTime) => { g.gain.setTargetAtTime(0, at, 0.05); o.stop(at + 0.4); };
+  if (dur) release(st + dur);
+  return { sources: [o], release: () => release() };
+}
+
+/* ---------- 播放譜上的音符 ---------- */
+// 從第 from 個十六分音符開始，在 at 秒排好整份譜；回傳停止函式
+function schedule(from, at) {
+  const ctx = audio(), u = 60 / score.bpm / 4, main = out;
+  const bus = out = ctx.createGain(); // 這一輪播放自己的音量，停止時一起淡出
+  bus.connect(main);
+  const vs = score.notes.filter(n => n.s >= from).map(n => pianoNote(n.p, 0.45 + 0.4 * Math.min(1, n.a), at + (n.s - from) * u, Math.max(0.12, n.d * u)));
+  out = main;
+  return () => {
+    bus.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
+    setTimeout(() => { for (const v of vs) for (const s of v.sources) s.stop(); bus.disconnect(); }, 250);
+  };
+}
+async function play() {
+  if (player) { player.stop(); return; }
+  let stopSound = null, timer = 0;
+  const me = player = { stop() { clearTimeout(timer); stopSound?.(); player = null; $('playBtn').textContent = '▶ 播放音符'; } };
+  $('playBtn').textContent = '■ 停止';
+  audio().resume();
+  await pianoReady;
+  if (player !== me) return;
+  stopSound = schedule(0, ac.currentTime + 0.1);
+  timer = setTimeout(me.stop, (Math.max(...score.notes.map(n => n.s + n.d)) * 60 / score.bpm / 4 + 0.6) * 1000);
+}
+
+/* ---------- 彈琴寫譜 ---------- */
+const bpmNow = () => Math.min(240, Math.max(30, +$('bpm').value || 90));
+const unit = () => 60 / bpmNow() / 4; // 十六分音符秒數
+const beatLen = () => 16 / +$('meter').value.split('/')[1];
+const barLen = () => +$('meter').value.split('/')[0] * beatLen();
+
+function showPos() {
+  const M = barLen();
+  $('pos').textContent = `下一個音：第 ${Math.floor(cursor / M) + 1} 小節第 ${(cursor % M) / beatLen() + 1} 拍`;
+  $('undoBtn').disabled = !undoStack.length;
+}
+function remember() { undoStack.push({ rawNotes, origin, cursor, title: $('title').value, bpm: $('bpm').value, key: $('key').value }); }
+function undo() {
+  if (working || live || !undoStack.length) return;
+  if (player) player.stop();
+  const u = undoStack.pop();
+  ({ rawNotes, origin, cursor } = u);
+  $('title').value = u.title; $('bpm').value = u.bpm; $('key').value = u.key;
+  frames = onsets = null; // 靈敏度只對剛辨識完的音檔有意義
+  if (rawNotes.length) render(); else { score = null; blankSheet(); }
+  showPos();
+}
+// 接手目前的譜：音檔轉出來的就接在後面寫，空白的就從第一小節開始
+function adopt() {
+  if (origin !== null) return;
+  origin = rawNotes.length ? rawNotes[0].t : 0;
+  cursor = rawNotes.length ? score.bars * score.M : 0;
+  frames = onsets = null;
+}
+function addNotes(ns) {
+  rawNotes = [...rawNotes, ...ns].sort((a, b) => a.t - b.t || a.p - b.p);
+  render(); showPos();
+}
+function moveCursor(d) { if (working || live) return; adopt(); cursor = Math.max(0, cursor + d); chordAt = null; showPos(); }
+const stepLen = () => +document.querySelector('#vals :checked').value;
+
+let chordAt = null;
+const held = new Map(); // 來源（指標或按鍵）→ 正按著的音
+function noteOn(src, p) {
+  noteOff(src);
+  if (p < 21 || p > 108) return;
+  const first = !held.size, voice = pianoNote(p, 0.8);
+  held.set(src, { p, voice, at: ac.currentTime - (ac.outputLatency || ac.baseLatency || 0) }); // 扣掉喇叭延遲：是跟著聽到的拍子彈的
+  paintKeys();
+  if ($('kMode').value !== 'step' || working) return;
+  // 逐音：前一個鍵還按著就疊成和弦，否則寫在游標處並往前走
+  remember();
+  if (!rawNotes.length && $('key').value === 'auto') $('key').value = '0'; // 才幾個音就自動判斷，調號會一直跳
+  adopt();
+  const len = stepLen();
+  if (len % 2) $('grid').value = '1';
+  if (first || chordAt === null) { chordAt = cursor; cursor += len; }
+  addNotes([{ p, t: origin + chordAt * unit(), d: len * unit(), a: 0.8, step: true }]);
+}
+function noteOff(src) {
+  const h = held.get(src);
+  if (!h) return;
+  held.delete(src); h.voice.release(0.2); paintKeys();
+  if (live) capture(h);
+}
+function capture(h) {
+  const t = h.at - live.t0, end = ac.currentTime - live.t0;
+  if (t < -2 * live.u || end <= 0) return; // 預備拍時的試彈不寫；搶半拍以內算第一拍
+  live.notes.push({ p: h.p, t: Math.max(0, t), d: Math.max(0.05, end - Math.max(0, t)), a: 0.8 });
+}
+
+function tick(at, accent) {
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.frequency.value = accent ? 1600 : 1100;
+  g.gain.setValueAtTime(0.25, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.05);
+  o.connect(g).connect(ac.destination); o.start(at); o.stop(at + 0.06);
+}
+async function toggleLive() {
+  if (live) { stopLive(); return; }
+  if (player) player.stop();
+  $('liveBtn').disabled = true;
+  await audio().resume();
+  await pianoReady;
+  $('liveBtn').disabled = working;
+  if (live || working) return;
+  remember();
+  adopt();
+  const M = barLen(), B = beatLen(), u = unit(), from = Math.floor(cursor / M) * M;
+  const t0 = ac.currentTime + 0.15 + M * u; // 先數一小節預備拍
+  live = { t0, u, M, from, notes: [], stopSound: score ? schedule(from, t0) : null };
+  // ponytail: 節拍提早 0.5 秒排；分頁切到背景時計時器變慢，拍子可能漏
+  let next = -M / B;
+  const pump = () => {
+    for (; t0 + next * B * u < ac.currentTime + 0.5; next++) if (next < 0 || $('click').checked) tick(Math.max(ac.currentTime, t0 + next * B * u), next * B % M === 0);
+    const s = (ac.currentTime - t0) / u;
+    $('pos').textContent = s < 0 ? `預備… ${Math.ceil(-s / B)}` : `寫譜中：第 ${Math.floor((from + s) / M) + 1} 小節第 ${Math.floor(s % M / B) + 1} 拍`;
+  };
+  pump();
+  live.timer = setInterval(pump, 100);
+  for (const id of LOCKED) $(id).disabled = true;
+  $('liveBtn').textContent = '■ 停止寫譜'; $('liveBtn').classList.add('rec');
+}
+const LOCKED = ['bpm','autoBpm','meter','kMode','homeBtn','undoBtn','clearBtn','recBtn','fileIn','demoBtn','playBtn'];
+function stopLive() {
+  for (const src of [...held.keys()]) noteOff(src);
+  const { notes, from, u, M, timer, stopSound } = live;
+  clearInterval(timer); stopSound?.(); live = null;
+  for (const id of LOCKED) $(id).disabled = false;
+  $('playBtn').disabled = !score;
+  $('liveBtn').textContent = '● 開始寫譜'; $('liveBtn').classList.remove('rec');
+  if (!notes.length) { undoStack.pop(); setStatus('沒有彈到音，譜沒有變。'); showPos(); return; }
+  const end = Math.max(...notes.map(n => n.t + n.d)) / u;
+  cursor = from + Math.max(1, Math.ceil((end - 4) / M)) * M;
+  addNotes(notes.map(n => ({ ...n, t: origin + from * u + n.t })));
+  setStatus(`寫入 ${notes.length} 個音。`);
+}
+
+// 88 鍵；黑鍵疊在兩個白鍵的交界
+const keyEls = new Map();
+{
+  let w = 0;
+  for (let p = 21; p <= 108; p++) {
+    const el = document.createElement('div'), black = [1,3,6,8,10].includes(p % 12);
+    el.className = 'k ' + (black ? 'b' : 'w'); el.dataset.p = p;
+    el.innerHTML = '<b></b><span></span>';
+    if (p % 12 === 0) el.lastChild.textContent = 'C' + (p / 12 - 1);
+    if (black) el.style.left = `calc(${w / 52 * 100}% - .6%)`; else w++;
+    keyEls.set(p, el); $('keys').append(el);
+  }
+}
+function paintKeys() {
+  const down = new Set([...held.values()].map(h => h.p));
+  for (const [p, el] of keyEls) el.classList.toggle('down', down.has(p));
+}
+// 用 e.code（鍵的位置）而不是 e.key：開著注音輸入法也能彈
+const CODES = ['KeyZ','KeyS','KeyX','KeyD','KeyC','KeyV','KeyG','KeyB','KeyH','KeyN','KeyJ','KeyM','KeyQ','Digit2','KeyW','Digit3','KeyE','KeyR','Digit5','KeyT','Digit6','KeyY','Digit7','KeyU','KeyI'];
+const baseMidi = () => 12 * (+$('oct').value + 1);
+function labelKeys() {
+  for (const el of keyEls.values()) el.firstChild.textContent = '';
+  CODES.forEach((c, i) => { const el = keyEls.get(baseMidi() + i); if (el) el.firstChild.textContent = c.slice(-1); });
+  const el = keyEls.get(baseMidi()), box = $('kscroll');
+  box.scrollLeft = el.offsetLeft - 8; // 手機看不到全部 88 鍵，捲到選的音域
+}
+function setMode() {
+  const step = $('kMode').value === 'step';
+  $('stepUi').hidden = !step; $('liveUi').hidden = step; chordAt = null;
+  $('kHint').textContent = step
+    ? '選音值再按琴鍵，一次寫一個音；同時按住幾個鍵就是和弦（滑鼠可按「後退」再疊音）。按 Backspace 復原。'
+    : '平常按琴鍵只出聲。按「開始寫譜」會先數一小節預備拍，跟著節拍彈，停止後寫進譜裡；速度與拍號在「譜面設定」調。想左右手分開彈，先彈一手，按「回開頭」再彈另一手。';
+}
+
+const keyAt = e => +document.elementFromPoint(e.clientX, e.clientY)?.closest('.k')?.dataset.p || 0;
+$('keys').addEventListener('pointerdown', e => {
+  if (e.button) return;
+  e.preventDefault();
+  document.activeElement?.blur?.();
+  e.target.releasePointerCapture?.(e.pointerId);
+  noteOn('p' + e.pointerId, keyAt(e));
+});
+addEventListener('pointermove', e => { // 滑奏；逐音輸入時手滑不該多寫一個音
+  const h = held.get('p' + e.pointerId);
+  if (!h || $('kMode').value === 'step') return;
+  const p = keyAt(e);
+  if (p && p !== h.p) noteOn('p' + e.pointerId, p);
+});
+for (const t of ['pointerup','pointercancel']) addEventListener(t, e => noteOff('p' + e.pointerId));
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('select,textarea,input:not([type=radio],[type=checkbox],[type=range])')) return;
+  if (e.code === 'Backspace') { e.preventDefault(); if (!e.repeat) undo(); return; }
+  const i = CODES.indexOf(e.code);
+  if (i < 0) return;
+  e.preventDefault();
+  if (!e.repeat) noteOn(e.code, baseMidi() + i);
+});
+addEventListener('keyup', e => noteOff(e.code));
+addEventListener('blur', () => { for (const src of [...held.keys()]) noteOff(src); });
+$('liveBtn').addEventListener('click', toggleLive);
+$('kMode').addEventListener('change', setMode);
+$('oct').addEventListener('change', () => { labelKeys(); $('oct').blur(); });
+$('backBtn').addEventListener('click', () => moveCursor(-stepLen()));
+$('restBtn').addEventListener('click', () => moveCursor(stepLen()));
+$('homeBtn').addEventListener('click', () => moveCursor(-Infinity));
+$('undoBtn').addEventListener('click', undo);
+$('clearBtn').addEventListener('click', () => { if (!working) { newSource('未命名樂曲'); setStatus('已清除，按「復原」可以救回來。'); } });
+$('meter').addEventListener('change', showPos);
+setMode(); labelKeys();
 
 /* ---------- 範例旋律（小星星，民謠） ---------- */
 function demoAudio() {
@@ -503,7 +778,12 @@ $('fileIn').addEventListener('change', async e => {
   e.target.value = '';
 });
 $('demoBtn').addEventListener('click', () => { newSource('小星星（範例）'); transcribe(demoAudio(), '範例旋律'); });
-$('autoBpm').addEventListener('click', () => { if (rawNotes.length) { $('bpm').value = estimateBpm(rawNotes); render(); } });
+$('autoBpm').addEventListener('click', () => { if (rawNotes.some(n => n.step)) { setStatus('逐音輸入的音值是指定的，不需要估速度，直接改數字就好。'); return; } if (rawNotes.length) { $('bpm').value = estimateBpm(rawNotes); render(); } });
+$('bpm').addEventListener('change', () => { // 彈琴寫的譜改速度時音值不變，只有快慢變
+  if (origin === null || !score) return;
+  const k = score.bpm / bpmNow();
+  rawNotes = rawNotes.map(n => ({ ...n, t: origin + (n.t - origin) * k, d: n.d * k }));
+});
 for (const id of ['bpm','meter','key','grid','split','perLine','title']) $(id).addEventListener('change', render);
 $('title').addEventListener('input', () => { clearTimeout(window.__tt); window.__tt = setTimeout(render, 400); });
 $('sens').addEventListener('change', () => { if (frames) { decodeNotes(); if (rawNotes.length) render(); else setStatus('這個靈敏度下沒有音符，請調高一點。', true); } });
@@ -521,13 +801,17 @@ function blankSheet() {
 // 換一個新的聲音來源：標題跟著換，上一首的譜與設定的自動值清掉
 function newSource(title) {
   if (player) play();
+  if (rawNotes.length) remember();
+  origin = null; cursor = 0; chordAt = null;
   frames = onsets = score = null; rawNotes = [];
   $('title').value = title;
   $('key').value = 'auto';
   if (window.ABCJS) blankSheet();
+  showPos();
 }
 if (window.ABCJS) blankSheet();
 else setStatus('畫譜程式沒有載入，請檢查網路後重新整理。', true);
+showPos();
 
 window.__test = { transcribe, demoAudio, get score() { return score; }, toAbc, toMusicXml, toMidi, printHtml, get rawNotes() { return rawNotes; } };
 }
