@@ -24,4 +24,4 @@
 - [basic-pitch](https://github.com/spotify/basic-pitch-ts)（Spotify，Apache-2.0）：音轉譜模型。`basic-pitch.js` 與 `model/` 取自其 npm 套件 1.0.1 版，改成可直接在瀏覽器以全域 `tf` 執行，未附 MIDI 寫檔部分。
 - [TensorFlow.js](https://github.com/tensorflow/tfjs) 3.21.0（Apache-2.0）
 - [abcjs](https://github.com/paulrosen/abcjs) 6.7.3（MIT）：畫五線譜
-- 鋼琴音色：[chiptune-audio](https://github.com/cormort/chiptune-audio) 的取樣引擎，執行時從 `cormort.github.io/chiptune-audio/` 載入（約 4 MB）。錄音是 Salamander Grand Piano V3，Alexander Holm（CC BY 3.0）
+- 鋼琴音色：[chiptune-audio](https://github.com/cormort/chiptune-audio) 的取樣引擎，執行時從 `cormort.github.io/chiptune-audio/` 載入（約 8 MB）。錄音是 Salamander Grand Piano V3，Alexander Holm（CC BY 3.0）

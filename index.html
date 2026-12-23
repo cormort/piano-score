@@ -476,7 +476,8 @@ function printHtml() {
 
 /* ---------- 鋼琴音色 ---------- */
 // 與 chiptune-audio 的「真實錄音取樣／平台鋼琴」同一套引擎與錄音（Salamander Grand Piano V3），直接從它的網站載入。
-// ponytail: 只抓一層力度（約 4 MB，全部 8 層要 32 MB）；要接有力度的 MIDI 鍵盤時再加層。
+// 音量、殘響、力度、琴弦共鳴都照它電子琴頁的預設，聽起來才會一樣。
+// ponytail: 只抓 0.85 力度用得到的兩層（約 8 MB，全部 8 層要 32 MB）；要接有力度的 MIDI 鍵盤時再加層。
 const PIANO_SITE = 'https://cormort.github.io/chiptune-audio/';
 let ac = null, out = null, sampler = null;
 function audio() {
@@ -485,9 +486,11 @@ function audio() {
 }
 const pianoReady = (async () => {
   try {
-    const { SampledInstruments, SAMPLE_LIBRARY } = await import(PIANO_SITE + 'src/samples.js');
+    const [{ ChiptuneAudio }, { SampledInstruments, SAMPLE_LIBRARY }] = await Promise.all(['engine', 'samples'].map(f => import(`${PIANO_SITE}src/${f}.js`)));
+    const engine = new ChiptuneAudio({ volume: 0.6, reverb: 0.22 });
+    ac = engine._ensure(); out = engine.master;
     const g = SAMPLE_LIBRARY.grand, at = b => new URL(b, PIANO_SITE).href, notes = {};
-    for (const [m, ls] of Object.entries(g.notes)) notes[m] = [ls.findLast(l => l.vel <= 0.8)];
+    for (const [m, ls] of Object.entries(g.notes)) notes[m] = ls.filter(l => l.vel >= 0.75);
     sampler = new SampledInstruments(audio, () => out);
     const hit = await sampler.load({ ...g, name: 'grand', base: at(g.base), notes, release: { ...g.release, base: at(g.release.base) } },
       { onProgress: (d, n) => { $('pianoInfo').textContent = `載入鋼琴音色… ${d}/${n}`; } });
@@ -519,7 +522,7 @@ function schedule(from, at) {
   const ctx = audio(), u = 60 / score.bpm / 4, main = out;
   const bus = out = ctx.createGain(); // 這一輪播放自己的音量，停止時一起淡出
   bus.connect(main);
-  const vs = score.notes.filter(n => n.s >= from).map(n => pianoNote(n.p, 0.45 + 0.4 * Math.min(1, n.a), at + (n.s - from) * u, Math.max(0.12, n.d * u)));
+  const vs = score.notes.filter(n => n.s >= from).map(n => pianoNote(n.p, 0.5 + 0.44 * Math.min(1, n.a), at + (n.s - from) * u, Math.max(0.12, n.d * u)));
   out = main;
   return () => {
     bus.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
@@ -579,7 +582,9 @@ const held = new Map(); // 來源（指標或按鍵）→ 正按著的音
 function noteOn(src, p) {
   noteOff(src);
   if (p < 21 || p > 108) return;
-  const first = !held.size, voice = pianoNote(p, 0.8);
+  const first = !held.size;
+  sampler?.setKeyHeld(p, true); // 按住的弦會被其他音帶著共鳴
+  const voice = pianoNote(p, 0.85);
   held.set(src, { p, voice, at: ac.currentTime - (ac.outputLatency || ac.baseLatency || 0) }); // 扣掉喇叭延遲：是跟著聽到的拍子彈的
   paintKeys();
   if ($('kMode').value !== 'step' || working) return;
@@ -595,7 +600,7 @@ function noteOn(src, p) {
 function noteOff(src) {
   const h = held.get(src);
   if (!h) return;
-  held.delete(src); h.voice.release(0.2); paintKeys();
+  held.delete(src); sampler?.setKeyHeld(h.p, false); h.voice.release(0.2); paintKeys();
   if (live) capture(h);
 }
 function capture(h) {
