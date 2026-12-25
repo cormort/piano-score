@@ -1738,6 +1738,33 @@
   }
   $('localMuteBtn')?.addEventListener('click', () => applyLocalMute(!localMute));
 
+  function handleMidi([status, data1, data2]) {
+    const cmd = status & 0xf0;
+    if (cmd === 0x90 && data2 > 0) {
+      const vel = Math.max(0.15, Math.min(1, data2 / 127));
+      if (document.body.dataset.view === 'practice') {
+        for (const fn of midiListeners) fn({ type: 'noteon', midi: data1, vel });
+      } else {
+        noteOn(`midi-${data1}`, data1, vel, true);
+      }
+    } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+      // 兩邊都送：按住時切換模式，才不會有一邊卡鍵
+      noteOff(`midi-${data1}`);
+      for (const fn of midiListeners) fn({ type: 'noteoff', midi: data1 });
+    } else if (cmd === 0xb0 && data1 === 64) {
+      const down = data2 >= 64;
+      setSustainPedal(down);
+      for (const fn of midiListeners) fn({ type: 'sustain', down });
+    }
+  }
+
+  // 斷線後不會再有 note-off／踏板放開
+  function releaseMidi() {
+    for (const src of [...held.keys()]) if (src.startsWith('midi-')) noteOff(src, true);
+    setSustainPedal(false);
+    for (const fn of midiListeners) fn({ type: 'reset' });
+  }
+
   async function connectGlobalMIDI() {
     const btn = $('midiConnectBtn');
     const txt = $('midiStatusText');
@@ -1754,34 +1781,13 @@
           const name = inputs[0].name || 'MIDI 琴已連線';
           if (txt) txt.textContent = name.length > 16 ? name.slice(0, 15) + '…' : name;
           inputs.forEach(inp => {
-            inp.onmidimessage = msg => {
-              const [status, data1, data2] = msg.data;
-              const cmd = status & 0xf0;
-              if (cmd === 0x90 && data2 > 0) {
-                const vel = Math.max(0.15, Math.min(1, data2 / 127));
-                if (document.body.dataset.view === 'practice') {
-                  for (const fn of midiListeners) fn({ type: 'noteon', midi: data1, vel });
-                } else {
-                  noteOn(`midi-${data1}`, data1, vel, true);
-                }
-              } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
-                // 兩邊都送：按住時切換模式，才不會有一邊卡鍵
-                noteOff(`midi-${data1}`);
-                for (const fn of midiListeners) fn({ type: 'noteoff', midi: data1 });
-              } else if (cmd === 0xb0 && data1 === 64) {
-                const down = data2 >= 64;
-                setSustainPedal(down);
-                for (const fn of midiListeners) fn({ type: 'sustain', down });
-              }
-            };
+            // 藍牙直連時只聽那一邊，避免同一個音收到兩次
+            inp.onmidimessage = msg => { if (!bleConnected) handleMidi(msg.data); };
           });
         } else {
           btn?.classList.remove('connected');
           if (txt) txt.textContent = '未偵測到 MIDI 琴';
-          // 拔線後不會再有 note-off／踏板放開
-          for (const src of [...held.keys()]) if (src.startsWith('midi-')) noteOff(src, true);
-          setSustainPedal(false);
-          for (const fn of midiListeners) fn({ type: 'reset' });
+          if (!bleConnected) releaseMidi();
         }
       };
       bindAll();
@@ -1791,6 +1797,78 @@
     }
   }
 
+  /* ---------- 藍牙直連：macOS 內建藍牙 MIDI 會漏掉某些琴（如 NUX）的琴鍵，改由 Chrome 直接讀 ---------- */
+  const BLE_MIDI_SERVICE = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
+  const BLE_MIDI_IO = '7772e5db-3868-4112-a1a9-f2669d106bf3';
+  let bleConnected = false;
+
+  // 封包＝表頭、[時間戳]、狀態、資料…；狀態相同時可省略（running status）
+  function parseBleMidi(d) {
+    const out = [];
+    let status = 0;
+    for (let i = 1; i < d.length;) {
+      if (d[i] & 0x80) {
+        i++;
+        if (d[i] & 0x80) {
+          const s = d[i++];
+          if (s >= 0xf8) continue;
+          status = s < 0xf0 ? s : 0;
+        }
+      }
+      if (!status) { // SysEx 等用不到的內容
+        while (i < d.length && !(d[i] & 0x80)) i++;
+        continue;
+      }
+      const n = (status & 0xe0) === 0xc0 ? 1 : 2;
+      if (i + n > d.length) break;
+      out.push([status, ...d.slice(i, i + n)]);
+      i += n;
+    }
+    return out;
+  }
+
+  async function connectBlePiano() {
+    const btn = $('bleConnectBtn');
+    const txt = $('bleStatusText');
+    const idle = msg => { btn.classList.remove('connected'); txt.textContent = msg; };
+    let device;
+    try {
+      device = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE_MIDI_SERVICE] }] });
+    } catch (e) {
+      if (e.name !== 'NotFoundError') idle('藍牙無法使用'); // NotFoundError＝使用者關掉清單
+      return;
+    }
+    btn.disabled = true;
+    txt.textContent = '連線中…';
+    device.ongattserverdisconnected = () => {
+      bleConnected = false;
+      releaseMidi();
+      idle('藍牙已斷線，再按重連');
+    };
+    try {
+      const server = await device.gatt.connect();
+      const io = await (await server.getPrimaryService(BLE_MIDI_SERVICE)).getCharacteristic(BLE_MIDI_IO);
+      io.oncharacteristicvaluechanged = e => {
+        const v = e.target.value;
+        parseBleMidi(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)).forEach(handleMidi);
+      };
+      await io.startNotifications();
+      bleConnected = true;
+      btn.classList.add('connected');
+      const name = device.name || '藍牙琴已連線';
+      txt.textContent = name.length > 16 ? name.slice(0, 15) + '…' : name;
+    } catch {
+      device.gatt.disconnect();
+      idle('連不上，再按重試');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  if (navigator.bluetooth) {
+    $('bleConnectBtn').hidden = false;
+    $('bleConnectBtn').addEventListener('click', connectBlePiano);
+  }
   $('midiConnectBtn')?.addEventListener('click', connectGlobalMIDI);
   $('audioInSelect')?.addEventListener('change', e => setSelectedAudioDevice(e.target.value));
   $('monitorInBtn')?.addEventListener('click', toggleInputMonitor);
@@ -1831,6 +1909,7 @@
     toAbc,
     toMusicXml,
     parseMusicXml,
+    parseBleMidi,
     toMidi,
     printHtml,
     get rawNotes() { return rawNotes; },
