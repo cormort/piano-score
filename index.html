@@ -8,7 +8,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261225b">
+<link rel="stylesheet" href="practice.css?v=20261225b">
 </head>
 <body>
 
@@ -24,9 +25,15 @@
       </div>
       <div class="brand-text">
         <h1>聽音寫鋼琴譜</h1>
-        <p>錄音、上傳音檔或彈奏 88 鍵鋼琴，本機即時排成 A4 大譜表。</p>
+        <p>錄音、上傳音檔／影片，本機即時轉大譜表與瀑布流分段循環練琴。</p>
       </div>
     </div>
+
+    <nav class="view-switcher" role="tablist" aria-label="功能模式切換">
+      <button id="viewScoreBtn" class="view-tab active" type="button" role="tab" aria-selected="true">五線譜・寫譜</button>
+      <button id="viewPracticeBtn" class="view-tab" type="button" role="tab" aria-selected="false">瀑布流・循環練琴</button>
+    </nav>
+
     <div class="topbar-meta">
       <span class="sound-pill" id="pianoPill" role="status">
         <span class="dot" aria-hidden="true"></span>
@@ -37,7 +44,7 @@
   </div>
 </header>
 
-<main class="workspace">
+<main class="workspace" id="scoreWorkspace">
 
   <!-- Full-width 88-key Piano Console -->
   <section class="card piano-card" aria-label="88 鍵鋼琴輸入控制台">
@@ -115,11 +122,12 @@
       </div>
       <div class="source-actions">
         <button id="recBtn" class="primary" type="button">● 錄音</button>
-        <label class="file-btn primary">上傳音檔<input id="fileIn" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac"></label>
-        <button id="demoBtn" class="demo-btn" type="button">用範例旋律試試（小星星）</button>
+        <label class="file-btn primary">上傳音檔 / 影片<input id="fileIn" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm"></label>
+        <button id="demoBtn" class="demo-btn" type="button">範例：小星星（自動扒譜測試）</button>
+        <button id="mcmlDemoBtn" class="demo-btn" type="button">示範曲：Merry Christmas Mr. Lawrence</button>
       </div>
       <div class="dropzone" id="dropzone">
-        <div id="status" role="status" aria-live="polite">尚未載入聲音，也可直接把 mp3 / wav / m4a 拖進這裡。</div>
+        <div id="status" role="status" aria-live="polite">尚未載入聲音，也可直接把 mp3 / wav / m4a / mp4 影片拖進這裡。</div>
         <div class="bar" aria-hidden="true"><i id="prog"></i></div>
       </div>
     </section>
@@ -194,6 +202,7 @@
     <div class="tools-bar">
       <div class="tools-group">
         <button id="playBtn" class="primary" type="button" disabled title="播放／停止（空白鍵）">▶ 播放音符</button>
+        <button id="goPracticeBtn" type="button" disabled title="用目前這份樂譜進入瀑布流與小節循環練琴">練這首 ↗</button>
         <button id="delBtn" class="danger" type="button" disabled title="刪除選取的音符（Delete）">⌫ 刪除選取</button>
       </div>
       <div class="tools-group">
@@ -214,10 +223,167 @@
 
 </main>
 
+<!-- Unified Waterfall & Measure-Loop Practice Workspace -->
+<section id="practiceWorkspace" class="practice-workspace" hidden aria-label="瀑布流與小節循環練琴工作區">
+  <!-- Practice Telemetry & Coaching Ribbon -->
+  <div class="card p-telemetry">
+    <div class="p-chord-spot">
+      <div class="p-chord-meta">
+        <span id="pSectionTag" class="p-section-tag">Intro</span>
+        <span id="pMeasureReadout" class="p-mono">M1 / 16</span>
+        <span id="pBeatDots" class="p-beat-dots" aria-label="拍點指示">
+          <i class="p-beat-dot active"></i><i class="p-beat-dot"></i><i class="p-beat-dot"></i><i class="p-beat-dot"></i>
+        </span>
+        <span id="pSourceOrigin" class="p-origin-tag">同步目前樂譜</span>
+      </div>
+      <div class="p-chord-row">
+        <div id="pChordName" class="p-chord-title">Dbmaj7</div>
+        <div class="p-piece-meta">
+          <div id="pPieceTitle" class="p-piece-title">Merry Christmas Mr. Lawrence</div>
+          <div id="pPieceTip" class="p-piece-tip">點擊下方任一小節卡片即可鎖定單段循環練習</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="p-right-cluster">
+      <div class="p-hand-cards">
+        <div class="p-hand-card lh">
+          <span class="p-hand-head"><i class="p-dot lh"></i>左手 LH</span>
+          <span id="pLhKeys" class="p-hand-keys">—</span>
+        </div>
+        <div class="p-hand-card rh">
+          <span class="p-hand-head"><i class="p-dot rh"></i>右手 RH</span>
+          <span id="pRhKeys" class="p-hand-keys">—</span>
+        </div>
+      </div>
+
+      <div id="pVideoPanel" class="p-video-panel" hidden>
+        <video id="pRefVideo" playsinline muted></video>
+        <audio id="pRefAudio" muted></audio>
+        <div class="p-video-foot">
+          <span class="p-mono">參考影片</span>
+          <button id="pToggleVideoAudio" type="button" class="p-link-btn">原音：關</button>
+        </div>
+      </div>
+
+      <div class="p-quick-actions">
+        <select id="pPresetSelect" class="p-select" title="切換目前樂譜或內建示範曲">
+          <option value="current">目前五線譜</option>
+          <option value="mcml">示範：Merry Christmas Mr. Lawrence</option>
+          <option value="canon">示範：Canon in D 分解和弦</option>
+        </select>
+        <label class="file-btn primary p-upload-btn" title="上傳手機錄製的鋼琴影片或音檔，透過 Basic Pitch 辨識後直接練琴">
+          <span>上傳影片 / 音檔</span>
+          <input id="pFileIn" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm">
+        </label>
+        <button id="pMidiBtn" type="button" class="p-midi-btn" title="連接 USB / 藍牙 MIDI 電鋼琴">
+          <span id="pMidiDot" class="p-midi-dot"></span>
+          <span id="pMidiLabel">MIDI 琴</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Basic Pitch status strip inside practice mode when analyzing -->
+  <div id="pAnalysisBanner" class="p-analysis-banner" hidden role="status">
+    <span id="pAnalysisText">Basic Pitch 辨識中…</span>
+    <div class="p-analysis-track"><i id="pAnalysisBar"></i></div>
+  </div>
+
+  <!-- Wait Mode Banner -->
+  <div id="pWaitBanner" class="p-wait-banner" hidden role="status">
+    <span class="p-wait-pulse"></span>
+    <span id="pWaitText">等待按鍵：請彈出高亮琴鍵</span>
+  </div>
+
+  <!-- Falling-Notes Waterfall + 61-key Interactive Piano -->
+  <div class="card p-instrument-bay">
+    <div class="p-waterfall-wrap" id="pWaterfallWrap">
+      <canvas id="pWaterfallCanvas"></canvas>
+      <div class="p-legend">
+        <span><i class="p-swatch lh"></i>左手 LH</span>
+        <span><i class="p-swatch rh"></i>右手 RH</span>
+        <span><i class="p-swatch brass"></i>點小節單段循環 · Shift+點選區間循環</span>
+      </div>
+      <div id="pCountInOverlay" class="p-countin-overlay" hidden>
+        <div id="pCountInNum" class="p-countin-num">4</div>
+        <div class="p-countin-lbl">預備拍</div>
+      </div>
+    </div>
+    <div class="p-keyboard-frame">
+      <div class="piano-felt" aria-hidden="true"></div>
+      <div id="pKeyboard" class="p-keyboard" role="group" aria-label="61 鍵練琴鍵盤"></div>
+    </div>
+  </div>
+
+  <!-- Measure & Chord Segment Loop Strip -->
+  <div class="card p-loop-card">
+    <div class="p-loop-head">
+      <div class="p-loop-left">
+        <span class="p-strip-title">小節與和弦分段</span>
+        <span id="pLoopPill" class="p-loop-pill">全曲播放（點選任一小節即可循環，Shift + 點選可拉出區間）</span>
+        <button id="pClearLoopBtn" type="button" class="p-mini-btn" hidden>回到全曲</button>
+      </div>
+      <div class="p-loop-right">
+        <label class="inline-ctrl"><input type="checkbox" id="pChkCountIn">預備拍</label>
+        <label class="inline-ctrl"><input type="checkbox" id="pChkRamp">漸進加速 +5%</label>
+        <span id="pLoopCounter" class="p-mono" hidden>第 1 輪</span>
+      </div>
+    </div>
+    <div id="pMeasureStrip" class="p-measure-strip" role="listbox" aria-label="小節循環選擇器"></div>
+  </div>
+
+  <!-- Bottom Practice Control Deck -->
+  <div class="card p-control-deck">
+    <div class="p-deck-group">
+      <button id="pRestartBtn" type="button" title="回到起點 (R)">⏮</button>
+      <button id="pPrevBarBtn" type="button" title="上一小節 (←)">◀</button>
+      <button id="pPlayBtn" type="button" class="primary p-play-btn" title="播放 / 暫停 (Space)">▶ 播放</button>
+      <button id="pNextBarBtn" type="button" title="下一小節 (→)">▶</button>
+      <button id="pLoopToggleBtn" type="button" title="開關單小節循環 (L)">↻ 循環</button>
+    </div>
+
+    <div class="p-deck-group p-speed-group">
+      <div class="p-speed-meta">
+        <span>練琴速度</span>
+        <span id="pSpeedVal" class="p-mono">100% · 96 BPM</span>
+      </div>
+      <div class="p-speed-row">
+        <input id="pSpeedSlider" type="range" min="25" max="125" step="5" value="100" aria-label="練琴速度">
+        <button type="button" class="p-preset-speed" data-speed="50">50%</button>
+        <button type="button" class="p-preset-speed" data-speed="75">75%</button>
+        <button type="button" class="p-preset-speed active" data-speed="100">100%</button>
+      </div>
+    </div>
+
+    <div class="p-deck-group">
+      <div class="segmented" role="group" aria-label="分軌練習">
+        <button type="button" class="p-hand-btn active" data-hand="both">雙手</button>
+        <button type="button" class="p-hand-btn" data-hand="L">只練左手</button>
+        <button type="button" class="p-hand-btn" data-hand="R">只練右手</button>
+      </div>
+    </div>
+
+    <div class="p-deck-group">
+      <div class="segmented" role="group" aria-label="練琴模式">
+        <button type="button" class="p-mode-btn active" data-mode="play">跟彈</button>
+        <button type="button" class="p-mode-btn" data-mode="wait" title="播到音群會暫停，等你按出正確按鍵才繼續">等待按鍵</button>
+      </div>
+    </div>
+
+    <div class="p-deck-group">
+      <button id="pTransposeBtn" type="button" title="一鍵切換簡易調或移調">原調</button>
+      <button id="pMetronomeBtn" type="button" title="節拍器開關">節拍器</button>
+      <button id="pLabelsBtn" type="button" class="active" title="顯示琴鍵音名與電腦鍵盤對應">音名</button>
+    </div>
+  </div>
+</section>
+
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/abcjs@6.7.3/dist/abcjs-basic-min.js"></script>
 <script src="basic-pitch.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=20261225"></script>
+<script src="practice.js?v=20261225"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>

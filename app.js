@@ -15,6 +15,9 @@
   let model = null;
   let player = null;
   let titleTimer = null;
+  let sourceMedia = null; // { url, type: 'video'|'audio', name }
+  const scoreListeners = new Set();
+  const statusListeners = new Set();
 
   // 彈琴寫譜狀態：origin＝第一小節秒數（null 表示音檔來源，以第一個音為準），cursor＝下一個音的位置（十六分音符）
   let origin = null;
@@ -85,9 +88,12 @@
     const el = $('status');
     el.textContent = text;
     el.classList.toggle('warn', !!warn);
+    for (const fn of statusListeners) fn({ text, warn, working });
   };
   const setProg = p => {
-    $('prog').style.width = `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
+    const pct = Math.round(Math.max(0, Math.min(1, p)) * 100);
+    $('prog').style.width = `${pct}%`;
+    for (const fn of statusListeners) fn({ prog: pct, working });
   };
   const setPianoBadge = (text, state = '') => {
     const pill = $('pianoPill');
@@ -452,7 +458,10 @@
     select(null);
     const keyLabel = KEYS.find(k => k[0] === score.fifths)[1];
     $('info').textContent = `${score.bars} 小節 · ${score.notes.length} 音 · ${keyLabel}${$('key').value === 'auto' ? '（自動）' : ''}`;
-    for (const id of ['printBtn', 'xmlBtn', 'midBtn', 'playBtn']) $(id).disabled = false;
+    for (const id of ['printBtn', 'xmlBtn', 'midBtn', 'playBtn', 'goPracticeBtn']) {
+      if ($(id)) $(id).disabled = false;
+    }
+    for (const fn of scoreListeners) fn(score);
   }
 
   /* ---------- MusicXML & MIDI ---------- */
@@ -1033,6 +1042,7 @@
   }
 
   addEventListener('keydown', e => {
+    if (document.body.dataset.view === 'practice') return;
     if (e.ctrlKey || e.metaKey || e.altKey ||
       e.target.closest?.('select,textarea,input:not([type=radio],[type=checkbox],[type=range])')) return;
     if (e.code === 'Space' && score && !working && !live) {
@@ -1054,7 +1064,10 @@
     e.preventDefault();
     if (!e.repeat) noteOn(e.code, baseMidi() + i);
   });
-  addEventListener('keyup', e => noteOff(e.code));
+  addEventListener('keyup', e => {
+    if (document.body.dataset.view === 'practice') return;
+    noteOff(e.code);
+  });
   addEventListener('blur', () => { for (const src of [...held.keys()]) noteOff(src); });
 
   /* ---------- 範例旋律 ---------- */
@@ -1145,11 +1158,13 @@
   async function handleAudioFile(file) {
     if (!file || working || live) return;
     newSource(file.name.replace(/\.[^.]+$/, ''));
-    setStatus('讀取音檔…');
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name);
+    sourceMedia = { url: URL.createObjectURL(file), type: isVideo ? 'video' : 'audio', name: file.name };
+    setStatus(isVideo ? '正在擷取影片音軌…' : '讀取音檔…');
     try {
-      transcribe(await decodeToMono(await file.arrayBuffer()), file.name);
+      await transcribe(await decodeToMono(await file.arrayBuffer()), file.name);
     } catch {
-      setStatus('這個檔案讀不出聲音，請改用 mp3、wav 或 m4a。', true);
+      setStatus('這個檔案讀不出聲音，請改用 mp3、wav、m4a 或含音軌的 mp4 / mov 影片。', true);
     }
   }
 
@@ -1263,12 +1278,19 @@
     $('delBtn').disabled = true;
     $('empty').hidden = false;
     $('info').textContent = '';
-    for (const id of ['printBtn', 'xmlBtn', 'midBtn', 'playBtn']) $(id).disabled = true;
+    for (const id of ['printBtn', 'xmlBtn', 'midBtn', 'playBtn', 'goPracticeBtn']) {
+      if ($(id)) $(id).disabled = true;
+    }
+    for (const fn of scoreListeners) fn(null);
   }
 
   function newSource(title) {
     if (player) player.stop();
     if (rawNotes.length) remember();
+    if (sourceMedia?.url) {
+      try { URL.revokeObjectURL(sourceMedia.url); } catch {}
+    }
+    sourceMedia = null;
     origin = null;
     cursor = 0;
     chordAt = null;
@@ -1279,6 +1301,60 @@
     if (window.ABCJS) blankSheet();
     showPos();
   }
+
+  function loadStructuredPreset(preset) {
+    if (working || live) return;
+    newSource(preset.title);
+    $('bpm').value = preset.bpm;
+    $('meter').value = preset.meter || '4/4';
+    $('grid').value = String(preset.grid || 2);
+    $('key').value = preset.fifths !== undefined ? String(preset.fifths) : 'auto';
+    origin = 0;
+    const secPerBeat = 60 / preset.bpm;
+    rawNotes = preset.notes.map(n => makeNote({
+      p: n.midi,
+      t: n.startBeat * secPerBeat,
+      d: n.duration * secPerBeat,
+      a: n.velocity ?? 0.78,
+      hand: n.hand || null,
+      step: true,
+    })).sort((a, b) => a.t - b.t || a.p - b.p);
+    render();
+    cursor = score ? score.bars * score.M : 0;
+    showPos();
+    setStatus(`已載入示範曲：${preset.title}（可直接在五線譜編輯列印，或切換瀑布流循環練琴）`);
+  }
+
+  function playPracticeClick(accent = false) {
+    const ctx = audio();
+    if (ctx.state === 'suspended') ctx.resume();
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(accent ? 1320 : 880, t);
+    o.frequency.exponentialRampToValueAtTime(accent ? 660 : 440, t + 0.025);
+    g.gain.setValueAtTime(accent ? 0.16 : 0.09, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+    o.connect(g).connect(out);
+    o.start(t);
+    o.stop(t + 0.04);
+  }
+
+  window.__pianoBridge = {
+    getScore: () => score,
+    getSplit: () => +$('split').value,
+    getMedia: () => sourceMedia,
+    isWorking: () => working,
+    playNote: (p, vel, when, dur) => pianoNote(p, vel, when, dur),
+    playClick: playPracticeClick,
+    resumeAudio: () => audio().resume(),
+    stopScorePlay: () => { if (player) player.stop(); },
+    handleFile: f => handleAudioFile(f),
+    loadStructuredPreset,
+    onScoreChange: fn => { scoreListeners.add(fn); return () => scoreListeners.delete(fn); },
+    onStatusChange: fn => { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+  };
 
   setMode();
   labelKeys();
