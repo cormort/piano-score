@@ -237,7 +237,7 @@ body {
   font-size: 16px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 1180px) {
   .topbar-inner {
     padding: 10px 14px;
     flex-wrap: wrap;
@@ -249,6 +249,11 @@ body {
   .sound-pill {
     max-width: 190px;
     font-size: 12px;
+  }
+  .topbar-meta {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
 
