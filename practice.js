@@ -316,10 +316,17 @@
   /* ---------- Adapter: piano-score `score` -> Practice Song ---------- */
   let activePresetId = null;
 
+  function barIndex(barBeats, beat) {
+    let i = 0;
+    while (i < barBeats.length - 2 && barBeats[i + 1] <= beat) i++;
+    return i;
+  }
+
   function scoreToPracticeSong(sc) {
     if (!sc || !sc.notes || !sc.notes.length) return null;
     const split = bridge.getSplit();
     const beatsPerBar = sc.M / 4; // e.g., 4 for 4/4, 3 for 3/4, 3 for 6/8
+    const barBeats = sc.starts.map(s => s / 4); // 各小節起拍，最後一項是終點（小節可以不等長）
     const preferFlats = sc.fifths < 0;
     const presetMeta = activePresetId && PRESETS[activePresetId] && PRESETS[activePresetId].title === sc.title
       ? PRESETS[activePresetId]
@@ -337,7 +344,7 @@
       const hand = n.hand ? n.hand : (n.p >= split ? 'R' : 'L');
       const startBeat = n.s / 4;
       const duration = Math.max(0.25, n.d / 4);
-      const measure = Math.min(sc.bars, Math.floor(n.s / sc.M) + 1);
+      const measure = barIndex(barBeats, startBeat) + 1;
       const finger = fingerLookup.get(`${n.s}:${n.p}`) ?? autoFinger(n.p, hand);
       return {
         id: `sc-${idx}-${n.s}-${n.p}`,
@@ -373,6 +380,7 @@
       title: sc.title,
       bpm: sc.bpm,
       beatsPerBar,
+      barBeats,
       preferFlats,
       easyTranspose: presetMeta ? presetMeta.easyTranspose : 0,
       easyTransposeLabel: presetMeta ? presetMeta.easyTransposeLabel : null,
@@ -621,20 +629,20 @@
 
   function handleMeasureClick(num, isShift) {
     if (!state.song) return;
-    const bpb = state.song.beatsPerBar;
+    const { barBeats } = state.song;
     if (isShift && state.loopRange) {
       const start = Math.min(state.loopRange.start, num);
       const end = Math.max(state.loopRange.end, num);
       state.loopRange = { start, end };
       state.loopCount = 1;
-      seekToBeat((start - 1) * bpb);
+      seekToBeat(barBeats[start - 1]);
     } else if (state.loopRange && state.loopRange.start === num && state.loopRange.end === num) {
       state.loopRange = null;
       state.loopCount = 1;
     } else {
       state.loopRange = { start: num, end: num };
       state.loopCount = 1;
-      seekToBeat((num - 1) * bpb);
+      seekToBeat(barBeats[num - 1]);
     }
     updateLoopUI();
     updateTelemetry(true);
@@ -679,14 +687,14 @@
     bridge.resumeAudio();
     if (state.isPlaying) return;
 
-    const bpb = state.song.beatsPerBar;
+    const { barBeats } = state.song;
     if (state.loopRange) {
-      const sBeat = (state.loopRange.start - 1) * bpb;
-      const eBeat = state.loopRange.end * bpb;
+      const sBeat = barBeats[state.loopRange.start - 1];
+      const eBeat = barBeats[state.loopRange.end];
       if (state.currentBeat < sBeat || state.currentBeat >= eBeat - 0.05) {
         seekToBeat(sBeat);
       }
-    } else if (state.currentBeat >= state.song.measures.length * bpb - 0.05) {
+    } else if (state.currentBeat >= endBeat() - 0.05) {
       seekToBeat(0);
     }
 
@@ -721,7 +729,7 @@
 
   // 目前播放範圍的終點拍；循環時不含下一小節的第一拍
   function endBeat() {
-    return (state.loopRange ? state.loopRange.end : state.song.measures.length) * state.song.beatsPerBar;
+    return state.song.barBeats[state.loopRange ? state.loopRange.end : state.song.measures.length];
   }
 
   function stopPracticeVoices() {
@@ -738,7 +746,7 @@
 
   function seekToBeat(beat) {
     if (!state.song) return;
-    const total = state.song.measures.length * state.song.beatsPerBar;
+    const total = state.song.barBeats[state.song.measures.length];
     state.currentBeat = Math.max(0, Math.min(total - 0.01, beat));
     state.triggered.clear();
     state.lastMetroBeat = Math.floor(state.currentBeat) - 1;
@@ -928,7 +936,7 @@
     if (sig === drawnSig && state.song === drawnSong) return;
     drawnSig = sig;
     drawnSong = state.song;
-    const bpb = state.song.beatsPerBar;
+    const { barBeats } = state.song;
     const beatsVisible = 7.5;
     const pxPerBeat = h / beatsVisible;
     const hitY = h - 4;
@@ -957,7 +965,7 @@
     // Measure gridlines & chord watermarks
     const totalM = state.song.measures.length;
     for (let mi = 0; mi <= totalM; mi++) {
-      const beatPos = mi * bpb;
+      const beatPos = barBeats[mi];
       const y = hitY - (beatPos - state.currentBeat) * pxPerBeat;
       if (y < -40 || y > h + 40) continue;
 
@@ -975,7 +983,7 @@
         const inLoop = state.loopRange && mObj.number >= state.loopRange.start && mObj.number <= state.loopRange.end;
 
         if (inLoop) {
-          const bandTop = hitY - ((mi + 1) * bpb - state.currentBeat) * pxPerBeat;
+          const bandTop = hitY - (barBeats[mi + 1] - state.currentBeat) * pxPerBeat;
           c.fillStyle = 'rgba(214, 178, 114, 0.05)';
           c.fillRect(0, bandTop, w, y - bandTop);
         }
@@ -1106,12 +1114,12 @@
 
   function updateTelemetry(forceScroll = false) {
     if (!state.song) return;
-    const bpb = state.song.beatsPerBar;
+    const { barBeats } = state.song;
     const totalM = state.song.measures.length;
-    const mi = Math.min(totalM - 1, Math.max(0, Math.floor(state.currentBeat / bpb)));
+    const mi = barIndex(barBeats, state.currentBeat);
     const mObj = state.song.measures[mi];
-    const beatInBar = Math.floor(state.currentBeat % bpb);
-    const progPct = ((state.currentBeat % bpb) / bpb) * 100;
+    const beatInBar = Math.floor(state.currentBeat - barBeats[mi]);
+    const progPct = ((state.currentBeat - barBeats[mi]) / (barBeats[mi + 1] - barBeats[mi])) * 100;
 
     if (state.lastMeasureIdx !== mi || forceScroll) {
       state.lastMeasureIdx = mi;
@@ -1215,13 +1223,13 @@
               const bf = Math.floor(state.currentBeat);
               if (bf > state.lastMetroBeat) {
                 state.lastMetroBeat = bf;
-                bridge.playClick(bf % Math.round(state.song.beatsPerBar) === 0);
+                bridge.playClick(state.song.barBeats.includes(bf));
               }
             }
 
             // Loop or end
             if (state.loopRange) {
-              const sB = (state.loopRange.start - 1) * state.song.beatsPerBar;
+              const sB = state.song.barBeats[state.loopRange.start - 1];
               if (state.currentBeat >= end) {
                 state.loopCount++;
                 if (state.autoRamp && state.speedPct < 100) setSpeed(Math.min(100, state.speedPct + 5));
@@ -1257,6 +1265,12 @@
   let lineInFreqBuf = null;
   let lineInReq = 0; // 等待授權期間若已關閉，用來丟棄過期的串流
   const lineInHitStreaks = new Map();
+  // 已過關、可能還在響的音：要重新觸鍵才能再過關。midi -> { since, low, riseAt }
+  const lineInRinging = new Map();
+  // 門檻用 Salamander 取樣量的：餘音最多回升 1.09 倍，重彈（含踩踏板輕彈）至少 1.2 倍。
+  // ponytail: 半音等緊鄰的低音仍可能互相誤認（4096 點頻率解析度的極限），要更準得換更長的窗或改用 MIDI
+  const REATTACK_RISE = 1.2;
+  const REATTACK_HOLD_MS = 70;
   let hann = new Float32Array(0);
 
   function midiToFreq(m) {
@@ -1306,6 +1320,18 @@
     };
   }
 
+  // 追蹤餘音的最低強度；明顯回升並持續一小段時間＝重新觸鍵
+  function isReattack(r, signal, hit, now) {
+    if (now - r.since < 150) { r.low = signal; return false; } // 起音還在爬升
+    if (!hit || signal <= r.low * REATTACK_RISE) {
+      r.low = Math.min(r.low, signal);
+      r.riseAt = 0;
+      return false;
+    }
+    r.riseAt ||= now;
+    return now - r.riseAt >= REATTACK_HOLD_MS;
+  }
+
   function processLineInFrame() {
     if (!state.lineInActive || !lineInAnalyser) return;
     lineInAnalyser.getFloatTimeDomainData(lineInTimeBuf);
@@ -1321,6 +1347,7 @@
     if (rms < rmsGate) {
       state.lineInMidis.clear();
       lineInHitStreaks.clear();
+      lineInRinging.clear();
       $('pLineInDetected').textContent = '偵測音高：—';
       return;
     }
@@ -1328,17 +1355,30 @@
     // Use full 4096 samples (~85-93ms) so bass notes down to C2 (65 Hz) resolve cleanly
     const slice = lineInTimeBuf;
 
+    const probe = midi => {
+      const { signal, snr } = probeTargetNoteSNR(slice, midi, sr);
+      return { signal, hit: signal > rmsGate * 0.22 && snr > snrGate };
+    };
+    // 每幀都追蹤（不只等待時），稍微搶拍的重彈才算數
+    const now = performance.now();
+    for (const [midi, r] of lineInRinging) {
+      const { signal, hit } = probe(midi);
+      if (isReattack(r, signal, hit, now)) lineInRinging.delete(midi);
+    }
+
     // 2. Wait Mode: Targeted Multi-Note Verification (accurate for 2-hand chords!)
     if (state.isWaiting && state.waitTargets.size > 0) {
       const detected = [];
       for (const targetMidi of state.waitTargets) {
         if (state.waitSatisfied.has(targetMidi)) continue;
-        const { signal, snr } = probeTargetNoteSNR(slice, targetMidi, sr);
-        if (signal > rmsGate * 0.22 && snr > snrGate) {
+        if (lineInRinging.has(targetMidi)) continue;
+        if (probe(targetMidi).hit) {
           const streak = (lineInHitStreaks.get(targetMidi) || 0) + 1;
           lineInHitStreaks.set(targetMidi, streak);
           detected.push(targetMidi);
           if (streak >= 2) {
+            lineInRinging.set(targetMidi, { since: now, low: Infinity, riseAt: 0 });
+            lineInHitStreaks.delete(targetMidi);
             handleUserNoteOn(targetMidi, Math.min(0.95, 0.5 + rms * 2), 'linein');
           }
         } else {
@@ -1387,6 +1427,7 @@
     state.lineInActive = false;
     state.lineInMidis.clear();
     lineInHitStreaks.clear();
+    lineInRinging.clear();
     if (lineInNode) {
       try { lineInNode.disconnect(); } catch {}
       lineInNode = null;
@@ -1489,25 +1530,24 @@
   $('pPlayBtn').addEventListener('click', togglePlay);
   $('pRestartBtn').addEventListener('click', () => {
     if (!state.song) return;
-    const bpb = state.song.beatsPerBar;
-    seekToBeat(state.loopRange ? (state.loopRange.start - 1) * bpb : 0);
+    seekToBeat(state.loopRange ? state.song.barBeats[state.loopRange.start - 1] : 0);
   });
   $('pPrevBarBtn').addEventListener('click', () => {
     if (!state.song) return;
-    const bpb = state.song.beatsPerBar;
-    seekToBeat(Math.max(0, (Math.floor(state.currentBeat / bpb) - 1) * bpb));
+    const { barBeats } = state.song;
+    seekToBeat(barBeats[Math.max(0, barIndex(barBeats, state.currentBeat) - 1)]);
   });
   $('pNextBarBtn').addEventListener('click', () => {
     if (!state.song) return;
-    const bpb = state.song.beatsPerBar;
-    seekToBeat(Math.min(state.song.measures.length - 1, Math.floor(state.currentBeat / bpb) + 1) * bpb);
+    const { barBeats, measures } = state.song;
+    seekToBeat(barBeats[Math.min(measures.length - 1, barIndex(barBeats, state.currentBeat) + 1)]);
   });
   $('pLoopToggleBtn').addEventListener('click', () => {
     if (!state.song) return;
     if (state.loopRange) {
       state.loopRange = null;
     } else {
-      const m = Math.min(state.song.measures.length, Math.floor(state.currentBeat / state.song.beatsPerBar) + 1);
+      const m = barIndex(state.song.barBeats, state.currentBeat) + 1;
       state.loopRange = { start: m, end: m };
     }
     state.loopCount = 1;

@@ -32,6 +32,7 @@
   let live = null;
   let chordAt = null;
   let selected = null; // { s, p, ids }
+  let barLens = []; // 匯入樂譜時各小節的長度（十六分音符）；空的或超出範圍就用拍號算
   const undoStack = [];
   const held = new Map();
 
@@ -335,8 +336,19 @@
 
     const end = Math.max(...q.map(n => n.s + n.d));
     const slack = q.some(n => n.step && n.s + n.d === end) ? 0 : 4;
-    const bars = Math.max(1, Math.ceil((end - slack) / M), Math.ceil((Math.max(...q.map(n => n.s)) + 1) / M));
-    for (const n of q) n.d = Math.min(n.d, bars * M - n.s);
+    const need = Math.max(1, end - slack, Math.max(...q.map(n => n.s)) + 1);
+    const starts = [0]; // 各小節起點，最後一項是全曲終點
+    while (starts[starts.length - 1] < need || starts.length <= barLens.length) {
+      starts.push(starts[starts.length - 1] + (barLens[starts.length - 1] || M));
+    }
+    const bars = starts.length - 1;
+    const total = starts[bars];
+    const sigs = [`${num}/${den}`]; // 弱起小節不另標拍號
+    for (let b = 1; b < bars; b++) {
+      const l = starts[b + 1] - starts[b];
+      sigs.push(l === M ? sigs[0] : l % 4 === 0 ? `${l / 4}/4` : l % 2 === 0 ? `${l / 2}/8` : `${l}/16`);
+    }
+    for (const n of q) n.d = Math.min(n.d, total - n.s);
 
     const isRightHand = n => n.hand ? n.hand === 'R' : n.p >= split;
     const staffs = [q.filter(isRightHand), q.filter(n => !isRightHand(n))].map(ns => {
@@ -345,27 +357,27 @@
         if (!byS.has(n.s)) byS.set(n.s, []);
         byS.get(n.s).push(n);
       }
-      const starts = [...byS.keys()].sort((a, b) => a - b);
+      const heads16 = [...byS.keys()].sort((a, b) => a - b);
       const segs = [];
       let pos = 0;
 
-      starts.forEach((s, i) => {
+      heads16.forEach((s, i) => {
         if (s > pos) segs.push({ s: pos, len: s - pos, ps: null, noteIds: null });
-        const nx = i + 1 < starts.length ? starts[i + 1] : bars * M;
+        const nx = i + 1 < heads16.length ? heads16[i + 1] : total;
         const chord = byS.get(s).slice().sort((a, b) => a.p - b.p);
         const len = Math.min(Math.max(...chord.map(n => n.d)), nx - s);
         segs.push({ s, len, ps: chord.map(n => n.p), noteIds: chord.map(n => n.ids) });
         pos = s + len;
       });
-      if (pos < bars * M) segs.push({ s: pos, len: bars * M - pos, ps: null, noteIds: null });
+      if (pos < total) segs.push({ s: pos, len: total - pos, ps: null, noteIds: null });
 
       const measures = Array.from({ length: bars }, () => []);
       for (const g of segs) {
         let s = g.s;
         let left = g.len;
         while (left > 0) {
-          const b = Math.floor(s / M);
-          const room = (b + 1) * M - s;
+          const b = starts.findIndex(x => x > s) - 1;
+          const room = starts[b + 1] - s;
           const take = Math.min(left, room);
           const parts = splitLen(take);
           parts.forEach((l, i) => {
@@ -383,7 +395,7 @@
           left -= take;
         }
       }
-      return measures.map(m => (m.every(x => !x.ps) ? [{ len: M, ps: null, whole: true }] : m));
+      return measures.map((m, b) => (m.every(x => !x.ps) ? [{ len: starts[b + 1] - starts[b], ps: null, whole: true }] : m));
     });
 
     return {
@@ -394,6 +406,8 @@
       M,
       fifths,
       bars,
+      starts,
+      sigs,
       staffs,
       notes: q,
       grid,
@@ -412,9 +426,10 @@
     const ka = keyAlters(sc.fifths);
     const keyName = KEYS.find(k => k[0] === sc.fifths)[2];
     const per = +$('perLine').value;
-    const voiceBars = sc.staffs.map(measures => measures.map(items => {
+    const voiceBars = sc.staffs.map(measures => measures.map((items, b) => {
       const acc = {};
-      return items.map(it => {
+      const sig = b && sc.sigs[b] !== sc.sigs[b - 1] ? `[M:${sc.sigs[b]}]` : '';
+      return sig + items.map(it => {
         if (!it.ps) return 'z' + it.len;
         const notes = it.ps.map(p => {
           const sp = spell(p, sc.fifths);
@@ -479,12 +494,16 @@
   function toMusicXml(sc) {
     const out = [];
     for (let b = 0; b < sc.bars; b++) {
-      let x = `<measure number="${b + 1}">`;
+      const len = sc.starts[b + 1] - sc.starts[b];
+      let x = `<measure number="${b + 1}"${b === 0 && len < sc.M ? ' implicit="yes"' : ''}>`;
       if (b === 0) {
         x += `<attributes><divisions>4</divisions><key><fifths>${sc.fifths}</fifths></key><time><beats>${sc.num}</beats><beat-type>${sc.den}</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${sc.bpm}</per-minute></metronome></direction-type><sound tempo="${sc.bpm}"/></direction>`;
+      } else if (sc.sigs[b] !== sc.sigs[b - 1]) {
+        const [n, d] = sc.sigs[b].split('/');
+        x += `<attributes><time><beats>${n}</beats><beat-type>${d}</beat-type></time></attributes>`;
       }
       sc.staffs.forEach((measures, si) => {
-        if (si === 1) x += `<backup><duration>${sc.M}</duration></backup>`;
+        if (si === 1) x += `<backup><duration>${len}</duration></backup>`;
         const voice = si === 0 ? 1 : 5;
         for (const it of measures[b]) {
           if (!it.ps) {
@@ -517,6 +536,11 @@
       const v = Math.max(30, Math.min(120, Math.round(40 + n.a * 90)));
       ev.push([n.s * T16, 1, [0x90, n.p, v]], [(n.s + n.d) * T16, 0, [0x80, n.p, 0]]);
     }
+    sc.sigs.forEach((sig, b) => {
+      if (!b || sig === sc.sigs[b - 1]) return;
+      const [n, d] = sig.split('/').map(Number);
+      ev.push([sc.starts[b] * T16, -1, [0xff, 0x58, 4, n, Math.log2(d), 24, 8]]);
+    });
     ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     const us = Math.round(60000000 / sc.bpm);
     const trk = [
@@ -715,11 +739,17 @@
   const beatLen = () => 16 / +$('meter').value.split('/')[1];
   const barLen = () => +$('meter').value.split('/')[0] * beatLen();
 
+  function barAt(s) {
+    let bar = 0, start = 0;
+    for (let l; start + (l = barLens[bar] || barLen()) <= s; bar++) start += l;
+    return { bar, start };
+  }
+
   function showPos() {
-    const M = barLen();
     const B = beatLen();
-    const bar = Math.floor(cursor / M) + 1;
-    const beat = (cursor % M) / B + 1;
+    const at = barAt(cursor);
+    const bar = at.bar + 1;
+    const beat = (cursor - at.start) / B + 1;
     $('pos').textContent = `第 ${bar} 小節・第 ${Number.isInteger(beat) ? beat : beat.toFixed(1)} 拍`;
     $('undoBtn').disabled = !undoStack.length;
   }
@@ -735,6 +765,7 @@
       key: $('key').value,
       grid: $('grid').value,
       meter: $('meter').value,
+      barLens,
     });
   }
 
@@ -750,6 +781,7 @@
     $('key').value = u.key;
     $('grid').value = u.grid;
     $('meter').value = u.meter;
+    barLens = u.barLens;
     frames = onsets = null;
     redraw();
   }
@@ -808,6 +840,7 @@
     remember();
     rawNotes = [];
     origin = null;
+    barLens = [];
     cursor = 0;
     chordAt = null;
     frames = onsets = null;
@@ -818,7 +851,7 @@
   function adopt() {
     if (origin !== null) return;
     origin = rawNotes.length ? rawNotes[0].t : 0;
-    cursor = rawNotes.length && score ? score.bars * score.M : 0;
+    cursor = rawNotes.length && score ? score.starts[score.bars] : 0;
     frames = onsets = null;
   }
 
@@ -935,7 +968,7 @@
     const M = barLen();
     const B = beatLen();
     const u = unit();
-    const from = Math.floor(cursor / M) * M;
+    const { start: from, bar: fromBar } = barAt(cursor);
     const t0 = ac.currentTime + 0.15 + M * u;
     live = { t0, u, M, from, notes: [], stopSound: score ? schedule(from, t0) : null };
     let next = -M / B;
@@ -948,7 +981,7 @@
       const s = (ac.currentTime - t0) / u;
       $('pos').textContent = s < 0
         ? `預備拍 ${Math.ceil(-s / B)}`
-        : `寫譜中・第 ${Math.floor((from + s) / M) + 1} 小節第 ${Math.floor((s % M) / B) + 1} 拍`;
+        : `寫譜中・第 ${fromBar + Math.floor(s / M) + 1} 小節第 ${Math.floor((s % M) / B) + 1} 拍`;
     };
     pump();
     live.timer = setInterval(pump, 100);
@@ -1328,6 +1361,7 @@
   /* ---------- 檔案載入與拖放 ---------- */
   async function handleAudioFile(file) {
     if (!file || working || live) return;
+    if (/\.(musicxml|xml|mxl)$/i.test(file.name)) return importMusicXml(file);
     newSource(file.name.replace(/\.[^.]+$/, ''));
     const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name);
     sourceMedia = { url: URL.createObjectURL(file), type: isVideo ? 'video' : 'audio', name: file.name };
@@ -1336,6 +1370,175 @@
       await transcribe(await decodeToMono(await file.arrayBuffer()), file.name);
     } catch {
       setStatus('這個檔案讀不出聲音，請改用 mp3、wav、m4a 或含音軌的 mp4 / mov 影片。', true);
+    }
+  }
+
+  /* ---------- 匯入 MusicXML ---------- */
+  // .mxl 是 zip：從中央目錄找第一個樂譜檔
+  async function unzipScore(buf) {
+    const v = new DataView(buf);
+    let e = buf.byteLength - 22;
+    while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('壓縮檔不完整');
+    let p = v.getUint32(e + 16, true);
+    for (let i = v.getUint16(e + 10, true); i > 0; i--) {
+      const nameLen = v.getUint16(p + 28, true);
+      const name = new TextDecoder().decode(new Uint8Array(buf, p + 46, nameLen));
+      if (/\.(musicxml|xml)$/i.test(name) && !name.startsWith('META-INF/')) {
+        const at = v.getUint32(p + 42, true);
+        const from = at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true);
+        const data = new Blob([new Uint8Array(buf, from, v.getUint32(p + 20, true))]);
+        if (v.getUint16(p + 10, true) === 0) return data.text();
+        return new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      }
+      p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    }
+    throw new Error('壓縮檔裡沒有樂譜');
+  }
+
+  function parseMusicXml(text) {
+    const doc = new DOMParser().parseFromString(text, 'text/xml');
+    if (doc.querySelector('parsererror')) throw new Error('XML 格式有誤');
+    if (doc.querySelector('score-timewise')) throw new Error('不支援 score-timewise 格式');
+    const val = (el, sel) => el.querySelector(sel)?.textContent.trim();
+    const all = [...doc.querySelectorAll('score-partwise > part')];
+    const grand = all.find(p => +val(p, 'attributes > staves') >= 2);
+    const parts = grand ? [grand] : all.slice(0, 2);
+    const warns = new Set();
+    if (all.length > parts.length) warns.add('只取鋼琴聲部');
+    let bpm = 0, fifths = null, meter = null, graces = 0;
+    const bars = [];
+
+    parts.forEach((part, pi) => {
+      let div = 1, nominal = 4;
+      let endings = null;
+      [...part.children].filter(m => m.tagName === 'measure').forEach((m, mi) => {
+        const bar = bars[mi] ||= { len: 0, evs: [], fwd: false, back: 0, endings: null };
+        let t = 0, last = 0, max = 0;
+        for (const el of m.children) {
+          if (el.tagName === 'attributes') {
+            div = +val(el, 'divisions') || div;
+            const f = val(el, 'key > fifths');
+            if (f !== undefined) {
+              if (fifths === null) fifths = +f;
+              else if (fifths !== +f) warns.add('中途轉調只以臨時記號表示');
+            }
+            const beats = val(el, 'time > beats');
+            if (beats) {
+              const n = beats.split('+').reduce((a, b) => a + +b, 0);
+              const d = +val(el, 'time > beat-type');
+              meter ??= `${n}/${d}`;
+              nominal = (n * 4) / d;
+            }
+          } else if (el.tagName === 'backup') {
+            t -= +val(el, 'duration') / div;
+          } else if (el.tagName === 'forward') {
+            t += +val(el, 'duration') / div;
+            max = Math.max(max, t);
+          } else if (el.tagName === 'direction' || el.tagName === 'sound') {
+            const s = el.tagName === 'sound' ? el : el.querySelector('sound');
+            let q = +s?.getAttribute('tempo');
+            const unit = { half: 2, quarter: 1, eighth: 0.5 }[val(el, 'metronome > beat-unit')];
+            if (!q && unit) q = parseFloat(val(el, 'metronome > per-minute')) * unit * (el.querySelector('metronome > beat-unit-dot') ? 1.5 : 1);
+            if (q > 0) {
+              if (!bpm) bpm = q;
+              else if (Math.abs(q - bpm) >= 1) warns.add('中途變速未套用');
+            }
+            if (['dacapo', 'dalsegno', 'tocoda'].some(a => s?.hasAttribute(a))) warns.add('D.C.／D.S. 反覆未展開');
+          } else if (el.tagName === 'barline' && pi === 0) {
+            const en = el.querySelector('ending');
+            if (en?.getAttribute('type') === 'start') endings = (en.getAttribute('number').match(/\d+/g) || ['1']).map(Number);
+            if (endings) bar.endings = endings;
+            if (en && en.getAttribute('type') !== 'start') endings = null;
+            const r = el.querySelector('repeat');
+            if (r?.getAttribute('direction') === 'forward') bar.fwd = true;
+            if (r?.getAttribute('direction') === 'backward') bar.back = +r.getAttribute('times') || (bar.endings ? Math.max(...bar.endings) + 1 : 2);
+          } else if (el.tagName === 'note') {
+            if (el.querySelector('grace')) { graces++; continue; }
+            const d = +val(el, 'duration') / div || 0;
+            if (!el.querySelector('chord')) { last = t; t += d; max = Math.max(max, t); }
+            const at = last;
+            const step = val(el, 'pitch > step');
+            if (!step || el.querySelector('cue')) continue;
+            const ties = [...el.querySelectorAll(':scope > tie')].map(x => x.getAttribute('type'));
+            bar.evs.push({
+              t: at, d,
+              p: 12 * (+val(el, 'pitch > octave') + 1) + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step] + (+val(el, 'pitch > alter') || 0),
+              hand: (grand ? +(val(el, 'staff') || 1) : pi + 1) === 1 ? 'R' : 'L',
+              tieIn: ties.includes('stop'), tieOut: ties.includes('start'),
+            });
+          }
+        }
+        if (endings && pi === 0) bar.endings = endings;
+        bar.len = Math.max(bar.len, max || nominal);
+      });
+    });
+
+    // 展開反覆記號與一、二結尾
+    const order = [];
+    for (let i = 0, start = 0, pass = 1, inEnd = false; i < bars.length && order.length < 5000;) {
+      const b = bars[i];
+      if ((b.fwd && i !== start) || (inEnd && !b.endings)) { start = i; pass = 1; }
+      inEnd = !!b.endings;
+      if (b.endings && !b.endings.includes(pass)) { i++; continue; }
+      order.push(b);
+      if (b.back && pass < b.back) { pass++; i = start; inEnd = false; continue; }
+      i++;
+    }
+
+    const notes = new Map();
+    const open = new Map(); // 還沒結束的連結線
+    let pos = 0;
+    for (const b of order) {
+      for (const e of b.evs.sort((x, y) => x.t - y.t)) {
+        if (e.p < 21 || e.p > 108) { warns.add('略過超出 88 鍵的音'); continue; }
+        const at = pos + e.t;
+        const k = e.hand + e.p;
+        const held = e.tieIn && open.get(k);
+        let n;
+        if (held && Math.abs(held.startBeat + held.duration - at) < 0.01) {
+          n = held;
+          n.duration += e.d;
+        } else {
+          const id = `${k}@${at.toFixed(3)}`;
+          n = notes.get(id);
+          if (n) n.duration = Math.max(n.duration, e.d);
+          else notes.set(id, n = { midi: e.p, startBeat: at, duration: e.d, hand: e.hand });
+        }
+        if (e.tieOut) open.set(k, n);
+        else if (held) open.delete(k);
+      }
+      pos += b.len;
+    }
+    if (!notes.size) throw new Error('裡面沒有音符');
+    if (graces) warns.add(`略過 ${graces} 個裝飾音`);
+    if (order.length !== bars.length) warns.add(`反覆記號已展開（紙本 ${bars.length} 小節 → ${order.length} 小節）`);
+    const list = [...notes.values()];
+    const fine = list.some(n => [n.startBeat * 2, n.duration * 2].some(x => Math.abs(x - Math.round(x)) > 0.01));
+    if (list.some(n => Math.abs(n.startBeat * 4 - Math.round(n.startBeat * 4)) > 0.01)) warns.add('三連音等細節奏已對齊到十六分音符');
+    return {
+      title: val(doc, 'work > work-title') || val(doc, 'movement-title') || '',
+      bpm: Math.min(240, Math.max(30, Math.round(bpm || 90))),
+      meter: meter || '4/4',
+      fifths: { '-7': 5, 7: -5 }[fifths] ?? fifths ?? 0,
+      grid: fine ? 1 : 2,
+      barLens: order.map(b => Math.round(b.len * 4)),
+      notes: list,
+      warns: [...warns],
+    };
+  }
+
+  async function importMusicXml(file) {
+    try {
+      const buf = await file.arrayBuffer();
+      const zipped = new Uint8Array(buf, 0, Math.min(2, buf.byteLength)).join() === '80,75';
+      const utf16 = [254, 255].includes(new Uint8Array(buf)[0]);
+      const preset = parseMusicXml(zipped ? await unzipScore(buf) : new TextDecoder(utf16 ? 'utf-16' : 'utf-8').decode(buf));
+      preset.title ||= file.name.replace(/\.[^.]+$/, '');
+      loadStructuredPreset(preset);
+      setStatus(`已匯入「${preset.title}」：${score.bars} 小節、${score.notes.length} 音。${preset.warns.length ? '注意：' + preset.warns.join('；') + '。' : ''}`);
+    } catch (e) {
+      setStatus(`這個樂譜檔讀不進來（${e.message}）。請改用 MusicXML（.musicxml、.xml、.mxl）。`, true);
     }
   }
 
@@ -1410,7 +1613,7 @@
     }
   });
 
-  $('meter').addEventListener('change', () => { showPos(); render(); });
+  $('meter').addEventListener('change', () => { barLens = []; showPos(); render(); });
   $('split').addEventListener('change', () => { labelKeys(); render(); });
   $('handMode').addEventListener('change', () => labelKeys());
   for (const id of ['key', 'grid', 'perLine', 'title']) {
@@ -1463,6 +1666,7 @@
     }
     sourceMedia = null;
     origin = null;
+    barLens = [];
     cursor = 0;
     chordAt = null;
     frames = onsets = score = null;
@@ -1477,7 +1681,10 @@
     if (working || live) return;
     newSource(preset.title);
     $('bpm').value = preset.bpm;
-    $('meter').value = preset.meter || '4/4';
+    const meter = preset.meter || '4/4';
+    if (![...$('meter').options].some(o => o.value === meter)) $('meter').add(new Option(meter));
+    $('meter').value = meter;
+    barLens = preset.barLens || [];
     $('grid').value = String(preset.grid || 2);
     $('key').value = preset.fifths !== undefined ? String(preset.fifths) : 'auto';
     origin = 0;
@@ -1491,7 +1698,7 @@
       step: true,
     })).sort((a, b) => a.t - b.t || a.p - b.p);
     render();
-    cursor = score ? score.bars * score.M : 0;
+    cursor = score ? score.starts[score.bars] : 0;
     showPos();
     setStatus(`已載入示範曲：${preset.title}（可直接在五線譜編輯列印，或切換瀑布流循環練琴）`);
   }
@@ -1623,6 +1830,7 @@
     get score() { return score; },
     toAbc,
     toMusicXml,
+    parseMusicXml,
     toMidi,
     printHtml,
     get rawNotes() { return rawNotes; },

@@ -130,7 +130,7 @@
       </div>
       <div class="source-actions">
         <button id="recBtn" class="primary" type="button">● 錄音</button>
-        <label class="file-btn primary">上傳音檔 / 影片<input id="fileIn" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm"></label>
+        <label class="file-btn primary">上傳音檔 / 影片 / 樂譜<input id="fileIn" type="file" accept="audio/*,video/*,.musicxml,.xml,.mxl,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm"></label>
         <button id="demoBtn" class="demo-btn" type="button">範例：小星星（自動扒譜測試）</button>
         <button id="mcmlDemoBtn" class="demo-btn" type="button">示範曲：Merry Christmas Mr. Lawrence</button>
       </div>
@@ -294,8 +294,8 @@
           <option value="canon">示範：Canon in D 分解和弦</option>
         </select>
         <label class="file-btn primary p-upload-btn" title="上傳手機錄製的鋼琴影片或音檔，透過 Basic Pitch 辨識後直接練琴">
-          <span>上傳影片 / 音檔</span>
-          <input id="pFileIn" type="file" accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm">
+          <span>上傳影片 / 音檔 / 樂譜</span>
+          <input id="pFileIn" type="file" accept="audio/*,video/*,.musicxml,.xml,.mxl,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.webm">
         </label>
         <button id="pLineInBtn" type="button" class="p-midi-btn" title="透過 Line-In / 錄音介面即時偵測彈奏音高（支援等待按鍵模式）">
           <span id="pLineInDot" class="p-midi-dot"></span>
@@ -423,8 +423,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/abcjs@6.7.3/dist/abcjs-basic-min.js"></script>
 <script src="basic-pitch.js"></script>
-<script src="app.js?v=20261225e"></script>
-<script src="practice.js?v=20261225e"></script>
+<script src="app.js?v=20261225g"></script>
+<script src="practice.js?v=20261225g"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
