@@ -1,3 +1,166 @@
+/* Topbar Hardware Pills (MIDI / Pedal / Local Mute) */
+.hw-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px !important;
+  padding: 5px 11px !important;
+  min-height: 32px !important;
+  border-radius: 999px !important;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.hw-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.hw-pill.connected {
+  border-color: rgba(47, 133, 90, 0.55);
+  color: var(--ink);
+}
+
+.hw-pill.connected .dot {
+  background: #2f855a;
+  box-shadow: 0 0 8px rgba(47, 133, 90, 0.65);
+}
+
+.hw-pill.active {
+  background: var(--brass-soft);
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.pedal-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--brass);
+  color: #fff;
+  letter-spacing: 0.05em;
+}
+
+/* Score Mode Line-In Selector + VU Meter */
+.audio-in-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+}
+
+.audio-in-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.audio-in-row select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+#monitorInBtn {
+  font-size: 11.5px;
+  padding: 5px 9px;
+  min-height: 30px;
+  white-space: nowrap;
+}
+
+#monitorInBtn.active {
+  background: var(--brass-soft);
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.vu-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vu-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.vu-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.vu-track i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: #2f855a;
+  border-radius: 999px;
+  transition: width 0.05s linear;
+}
+
+.vu-track i[data-level="hot"] {
+  background: var(--brass);
+}
+
+.vu-track i[data-level="clip"] {
+  background: var(--rec);
+}
+
+.vu-clip {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--rec);
+}
+
+/* Practice Mode Line-In Strip */
+.p-linein-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-radius: var(--r-md);
+  background: var(--panel);
+  border: 1px solid var(--brass);
+}
+
+.p-linein-left, .p-linein-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.p-select-sm {
+  font-size: 12px;
+  max-width: 210px;
+  padding: 4px 8px;
+}
+
+.p-vu-wrap {
+  width: 110px;
+}
+
 /* Practice Mode & Dual-View Switcher — Native to Atelier Partition (Light & Dark) */
 
 [hidden] {
@@ -291,6 +454,11 @@
 .p-midi-dot.connected {
   background: #2f855a;
   box-shadow: 0 0 8px rgba(47, 133, 90, 0.7);
+}
+
+.p-midi-dot.linein-on {
+  background: var(--rec);
+  box-shadow: 0 0 8px rgba(217, 74, 69, 0.75);
 }
 
 /* Live Basic Pitch Status Banner inside Practice Mode */

@@ -16,6 +16,12 @@
   let player = null;
   let titleTimer = null;
   let sourceMedia = null; // { url, type: 'video'|'audio', name }
+  let localMute = false;
+  let sustainDown = false;
+  let selectedAudioDeviceId = '';
+  let midiAccessObj = null;
+  const sustainedHeld = new Map(); // src -> heldEntry kept alive by CC64 pedal
+  const midiListeners = new Set();
   const scoreListeners = new Set();
   const statusListeners = new Set();
 
@@ -381,6 +387,7 @@
     });
 
     return {
+      t0,
       bpm,
       num,
       den,
@@ -831,14 +838,23 @@
 
   const stepLen = () => +document.querySelector('#vals :checked').value;
 
-  function noteOn(src, p) {
-    noteOff(src);
+  function noteOn(src, p, vel = 0.85, external = false) {
+    // If re-striking a note currently sustained by pedal, release the old voice first
+    if (sustainedHeld.has(src)) {
+      const sh = sustainedHeld.get(src);
+      sustainedHeld.delete(src);
+      sampler?.setKeyHeld(sh.p, false);
+      sh.voice?.release?.(0.12);
+      if (live) capture(sh);
+    }
+    noteOff(src, true);
     if (p < 21 || p > 108) return;
     const first = !held.size;
     sampler?.setKeyHeld(p, true);
-    const voice = pianoNote(p, 0.85);
+    const shouldSound = !(external && localMute);
+    const voice = shouldSound ? pianoNote(p, vel) : null;
     const ctx = audio();
-    held.set(src, { p, voice, at: ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0) });
+    held.set(src, { p, voice, vel, at: ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0) });
     paintKeys();
 
     if ($('kMode').value !== 'step' || working) return;
@@ -852,17 +868,39 @@
       cursor += len;
     }
     const hand = $('handMode').value === 'auto' ? null : $('handMode').value;
-    addNotes([{ p, t: origin + chordAt * unit(), d: len * unit(), a: 0.8, step: true, hand }]);
+    addNotes([{ p, t: origin + chordAt * unit(), d: len * unit(), a: vel, step: true, hand }]);
   }
 
-  function noteOff(src) {
+  function noteOff(src, forceRelease = false) {
     const h = held.get(src);
     if (!h) return;
     held.delete(src);
-    sampler?.setKeyHeld(h.p, false);
-    h.voice.release(0.2);
     paintKeys();
+    if (sustainDown && !forceRelease) {
+      sustainedHeld.set(src, h);
+      return;
+    }
+    sampler?.setKeyHeld(h.p, false);
+    h.voice?.release?.(0.2);
     if (live) capture(h);
+  }
+
+  function setSustainPedal(down) {
+    const next = !!down;
+    if (sustainDown === next) return;
+    sustainDown = next;
+    const pill = $('pedalPill');
+    if (pill) pill.hidden = !sustainDown;
+    if (!sustainDown) releaseSustained();
+  }
+
+  function releaseSustained() {
+    for (const [src, h] of sustainedHeld) {
+      sustainedHeld.delete(src);
+      sampler?.setKeyHeld(h.p, false);
+      h.voice?.release?.(0.22);
+      if (live) capture(h);
+    }
   }
 
   function capture(h) {
@@ -870,7 +908,7 @@
     const end = ac.currentTime - live.t0;
     if (t < -2 * live.u || end <= 0) return;
     const hand = $('handMode').value === 'auto' ? null : $('handMode').value;
-    live.notes.push({ p: h.p, t: Math.max(0, t), d: Math.max(0.05, end - Math.max(0, t)), a: 0.8, hand });
+    live.notes.push({ p: h.p, t: Math.max(0, t), d: Math.max(0.05, end - Math.max(0, t)), a: h.vel ?? 0.8, hand });
   }
 
   function tick(at, accent) {
@@ -891,7 +929,7 @@
     await audio().resume();
     await pianoReady;
     $('liveBtn').disabled = working;
-    if (live || working) return;
+    if (live || working || document.body.dataset.view === 'practice') return;
     remember();
     adopt();
     const M = barLen();
@@ -920,7 +958,9 @@
   }
 
   function stopLive() {
-    for (const src of [...held.keys()]) noteOff(src);
+    // 踏板還踩著也要先收音，否則延音中的音不會寫進譜
+    for (const src of [...held.keys()]) noteOff(src, true);
+    releaseSustained();
     const { notes, from, u, M, timer, stopSound } = live;
     clearInterval(timer);
     stopSound?.();
@@ -1064,11 +1104,11 @@
     e.preventDefault();
     if (!e.repeat) noteOn(e.code, baseMidi() + i);
   });
-  addEventListener('keyup', e => {
-    if (document.body.dataset.view === 'practice') return;
-    noteOff(e.code);
+  addEventListener('keyup', e => noteOff(e.code));
+  // 失焦後收不到 keyup／pointerup，要自己放開；MIDI 的 note-off 仍收得到，不必
+  addEventListener('blur', () => {
+    for (const src of [...held.keys()]) if (!src.startsWith('midi-')) noteOff(src);
   });
-  addEventListener('blur', () => { for (const src of [...held.keys()]) noteOff(src); });
 
   /* ---------- 範例旋律 ---------- */
   function demoAudio() {
@@ -1096,31 +1136,160 @@
     return y;
   }
 
-  /* ---------- 錄音 ---------- */
+  /* ---------- 錄音與 Line-In 輸入裝置 / 電平表 ---------- */
   let rec = null;
   let recTimer = null;
+  let vuStream = null;
+  let vuRaf = 0;
+  let vuAnalyser = null;
+  let vuReq = 0; // 等待授權期間若已取消或重按，用來丟棄過期的串流
+
+  function buildAudioConstraints(deviceId = selectedAudioDeviceId) {
+    const audioOpts = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+    if (deviceId) audioOpts.deviceId = { exact: deviceId };
+    return { audio: audioOpts };
+  }
+
+  const AUDIO_SELECTS = ['audioInSelect', 'pAudioInSelect'];
+
+  async function refreshAudioInputs() {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      // 授權前 deviceId 是空字串，沒辦法選，先不列
+      const inputs = list.filter(d => d.kind === 'audioinput' && d.deviceId);
+      if (!inputs.some(d => d.deviceId === selectedAudioDeviceId)) selectedAudioDeviceId = '';
+      for (const id of AUDIO_SELECTS) {
+        $(id).length = 1; // 保留第一項「系統預設」
+        $(id).append(...inputs.map((d, i) => new Option(d.label || `音訊輸入裝置 ${i + 1}`, d.deviceId)));
+        $(id).value = selectedAudioDeviceId;
+      }
+      return inputs;
+    } catch {
+      return [];
+    }
+  }
+
+  function setSelectedAudioDevice(id) {
+    selectedAudioDeviceId = id || '';
+    for (const id of AUDIO_SELECTS) $(id).value = selectedAudioDeviceId;
+    if (vuStream && !rec) {
+      stopInputMonitor();
+      toggleInputMonitor();
+    }
+  }
+
+  function paintVu(fill, buf) {
+    let peak = 0;
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const v = Math.abs(buf[i]);
+      if (v > peak) peak = v;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / buf.length);
+    const pct = Math.min(100, Math.round(Math.pow(rms * 3.2, 0.72) * 100));
+    fill.style.width = `${pct}%`;
+    fill.dataset.level = peak > 0.94 ? 'clip' : pct > 72 ? 'hot' : 'ok';
+    return { peak, rms };
+  }
+
+  function startVuLoop(stream) {
+    const ctx = audio();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    vuAnalyser = { analyser, src, buf: new Float32Array(analyser.fftSize) };
+
+    const step = () => {
+      if (!vuAnalyser) return;
+      vuAnalyser.analyser.getFloatTimeDomainData(vuAnalyser.buf);
+      $('vuClip').hidden = paintVu($('vuFill'), vuAnalyser.buf).peak <= 0.94;
+      vuRaf = requestAnimationFrame(step);
+    };
+    vuRaf = requestAnimationFrame(step);
+  }
+
+  function stopVuLoop() {
+    cancelAnimationFrame(vuRaf);
+    vuRaf = 0;
+    if (vuAnalyser) {
+      try { vuAnalyser.src.disconnect(); } catch {}
+      vuAnalyser = null;
+    }
+    if ($('vuFill')) $('vuFill').style.width = '0%';
+    if ($('vuClip')) $('vuClip').hidden = true;
+  }
+
+  function stopInputMonitor() {
+    vuReq++;
+    stopVuLoop();
+    if (vuStream) {
+      vuStream.getTracks().forEach(t => t.stop());
+      vuStream = null;
+    }
+    if ($('monitorInBtn')) {
+      $('monitorInBtn').textContent = '測音量';
+      $('monitorInBtn').classList.remove('active');
+    }
+  }
+
+  async function toggleInputMonitor() {
+    if (rec) return;
+    if (vuStream) {
+      stopInputMonitor();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus('此瀏覽器不支援音訊輸入監測。', true);
+      return;
+    }
+    const req = ++vuReq;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(buildAudioConstraints());
+      if (req !== vuReq || rec) { stream.getTracks().forEach(t => t.stop()); return; }
+      vuStream = stream;
+      refreshAudioInputs();
+      startVuLoop(vuStream);
+      $('monitorInBtn').textContent = '停止測試';
+      $('monitorInBtn').classList.add('active');
+      setStatus('正在顯示 Line-In / 麥克風即時音量（僅顯示電平，不會產生回音）。');
+    } catch {
+      setStatus('無法開啟音訊輸入裝置，請確認瀏覽器麥克風權限與連線。', true);
+    }
+  }
 
   async function toggleRec() {
     if (rec) { rec.stop(); return; }
+    stopInputMonitor();
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setStatus('此瀏覽器不支援直接錄音，請改用「上傳音檔」。', true);
       return;
     }
     let stream;
+    $('recBtn').disabled = true; // 等授權時再按一次會開出第二條關不掉的錄音
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      });
+      stream = await navigator.mediaDevices.getUserMedia(buildAudioConstraints());
+      await refreshAudioInputs();
     } catch (e) {
-      setStatus(e && e.name === 'NotFoundError'
-        ? '找不到麥克風。可以改用「上傳音檔」。'
-        : '這裡無法使用麥克風。可以先用手機錄好，再用「上傳音檔」。', true);
+      setStatus(['NotFoundError', 'OverconstrainedError'].includes(e?.name)
+        ? '找不到選定的音訊輸入裝置。可以改選系統預設或「上傳音檔」。'
+        : '這裡無法使用音訊輸入。請檢查瀏覽器權限，或先錄好再「上傳音檔」。', true);
       return;
+    } finally {
+      $('recBtn').disabled = working;
     }
     const chunks = [];
     rec = new MediaRecorder(stream);
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     rec.onstop = async () => {
+      stopVuLoop();
       stream.getTracks().forEach(t => t.stop());
       clearInterval(recTimer);
       rec = null;
@@ -1144,6 +1313,8 @@
       setStatus('無法開始錄音：' + (e.message || e), true);
       return;
     }
+    stopInputMonitor();
+    startVuLoop(stream);
     for (const id of LOCKED_REC) $(id).disabled = true;
     const t0 = Date.now();
     $('recBtn').textContent = '■ 停止';
@@ -1341,19 +1512,103 @@
     o.stop(t + 0.04);
   }
 
+  /* ---------- 統一 Web MIDI（寫譜＋練琴共用，支援 NUX NPK-10 USB/藍牙 MIDI 與 CC64 延音踏板） ---------- */
+  function applyLocalMute(muted) {
+    localMute = !!muted;
+    try { localStorage.setItem('piano-score-local-mute', localMute ? '1' : '0'); } catch {}
+    const btn = $('localMuteBtn');
+    const txt = $('localMuteText');
+    if (btn) {
+      btn.classList.toggle('active', localMute);
+      btn.setAttribute('aria-pressed', String(localMute));
+    }
+    if (txt) txt.textContent = localMute ? '電鋼琴發聲（網頁靜音）' : '網頁回播：開';
+  }
+  {
+    let savedMute = false;
+    try { savedMute = localStorage.getItem('piano-score-local-mute') === '1'; } catch {}
+    applyLocalMute(savedMute);
+  }
+  $('localMuteBtn')?.addEventListener('click', () => applyLocalMute(!localMute));
+
+  async function connectGlobalMIDI() {
+    const btn = $('midiConnectBtn');
+    const txt = $('midiStatusText');
+    if (!navigator.requestMIDIAccess) {
+      if (txt) txt.textContent = '此瀏覽器不支援 MIDI';
+      return;
+    }
+    try {
+      if (!midiAccessObj) midiAccessObj = await navigator.requestMIDIAccess();
+      const bindAll = () => {
+        const inputs = [...midiAccessObj.inputs.values()];
+        if (inputs.length) {
+          btn?.classList.add('connected');
+          const name = inputs[0].name || 'MIDI 琴已連線';
+          if (txt) txt.textContent = name.length > 16 ? name.slice(0, 15) + '…' : name;
+          inputs.forEach(inp => {
+            inp.onmidimessage = msg => {
+              const [status, data1, data2] = msg.data;
+              const cmd = status & 0xf0;
+              if (cmd === 0x90 && data2 > 0) {
+                const vel = Math.max(0.15, Math.min(1, data2 / 127));
+                if (document.body.dataset.view === 'practice') {
+                  for (const fn of midiListeners) fn({ type: 'noteon', midi: data1, vel });
+                } else {
+                  noteOn(`midi-${data1}`, data1, vel, true);
+                }
+              } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+                // 兩邊都送：按住時切換模式，才不會有一邊卡鍵
+                noteOff(`midi-${data1}`);
+                for (const fn of midiListeners) fn({ type: 'noteoff', midi: data1 });
+              } else if (cmd === 0xb0 && data1 === 64) {
+                const down = data2 >= 64;
+                setSustainPedal(down);
+                for (const fn of midiListeners) fn({ type: 'sustain', down });
+              }
+            };
+          });
+        } else {
+          btn?.classList.remove('connected');
+          if (txt) txt.textContent = '未偵測到 MIDI 琴';
+          // 拔線後不會再有 note-off／踏板放開
+          for (const src of [...held.keys()]) if (src.startsWith('midi-')) noteOff(src, true);
+          setSustainPedal(false);
+          for (const fn of midiListeners) fn({ type: 'reset' });
+        }
+      };
+      bindAll();
+      midiAccessObj.onstatechange = bindAll;
+    } catch {
+      if (txt) txt.textContent = 'MIDI 權限未允許';
+    }
+  }
+
+  $('midiConnectBtn')?.addEventListener('click', connectGlobalMIDI);
+  $('audioInSelect')?.addEventListener('change', e => setSelectedAudioDevice(e.target.value));
+  $('monitorInBtn')?.addEventListener('click', toggleInputMonitor);
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => refreshAudioInputs());
+  refreshAudioInputs();
+
   window.__pianoBridge = {
     getScore: () => score,
     getSplit: () => +$('split').value,
     getMedia: () => sourceMedia,
-    isWorking: () => working,
+    isLocalMuted: () => localMute,
+    getAudioContext: () => audio(),
+    setSelectedAudioDevice,
+    refreshAudioInputs,
+    buildAudioConstraints,
+    paintVu,
     playNote: (p, vel, when, dur) => pianoNote(p, vel, when, dur),
     playClick: playPracticeClick,
     resumeAudio: () => audio().resume(),
-    stopScorePlay: () => { if (player) player.stop(); },
+    stopScorePlay: () => { if (player) player.stop(); if (live) stopLive(); },
     handleFile: f => handleAudioFile(f),
     loadStructuredPreset,
     onScoreChange: fn => { scoreListeners.add(fn); return () => scoreListeners.delete(fn); },
     onStatusChange: fn => { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+    onMidiEvent: fn => { midiListeners.add(fn); return () => midiListeners.delete(fn); },
   };
 
   setMode();

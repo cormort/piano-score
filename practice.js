@@ -37,6 +37,9 @@
     MIDI_TO_KBD[m] = code.replace('Key', '').replace('Digit', '');
   }
 
+  // 每幀呼叫：內容沒變就不碰 DOM
+  const setText = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+
   function isBlack(midi) {
     const pc = ((midi % 12) + 12) % 12;
     return pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
@@ -358,6 +361,8 @@
       measures.push({
         number: b,
         chord,
+        lCount,
+        rCount,
         section: pm ? pm.section : (sc.bars <= 8 ? 'Section' : b <= 4 ? 'Part A' : b <= 8 ? 'Part B' : 'Part C'),
         tip: pm ? pm.tip : `左手 ${lCount} 音 · 右手 ${rCount} 音（點選此小節可鎖定單段反覆練習）`,
       });
@@ -375,6 +380,7 @@
         ? (media.type === 'video' ? 'Basic Pitch 影片辨識' : 'Basic Pitch 音檔辨識')
         : presetMeta ? '內建示範曲（與五線譜同步）' : '同步目前五線譜',
       mediaUrl: media?.url || null,
+      mediaStart: sc.t0, // 第 0 拍（第一個音）在原始影音的秒數
       mediaType: media?.type || null,
       measures,
       notes,
@@ -387,6 +393,8 @@
   const ctx2d = canvas.getContext('2d');
   const keyEls = new Map();
   let measureCards = [];
+  let drawnSig = '';
+  let drawnSong = null;
 
   const state = {
     view: 'score', // 'score' | 'practice'
@@ -408,6 +416,11 @@
     triggered: new Set(),
     lastMetroBeat: -1,
     userPressed: new Set(),
+    userVoices: new Map(), // midi -> voice (for CC64 sustain in practice mode)
+    sustainedUserVoices: new Map(),
+    sustainDown: false,
+    lineInActive: false,
+    lineInMidis: new Set(),
     waitTargets: new Set(),
     waitSatisfied: new Set(),
     waitNoteObjs: [],
@@ -478,6 +491,7 @@
     state.dpr = window.devicePixelRatio || 1;
     canvas.width = Math.floor(state.cWidth * state.dpr);
     canvas.height = Math.floor(state.cHeight * state.dpr);
+    drawnSig = '';
   }
 
   /* ---------- View Switching ---------- */
@@ -503,6 +517,7 @@
       requestAnimationFrame(() => resizeCanvas());
     } else {
       pausePractice();
+      stopLineIn();
     }
   }
 
@@ -575,15 +590,9 @@
     measureCards = [];
     if (!state.song) return;
 
-    const maxNotes = Math.max(
-      1,
-      ...state.song.measures.map(m => state.song.notes.filter(n => n.measure === m.number).length)
-    );
+    const maxNotes = Math.max(1, ...state.song.measures.map(m => m.lCount + m.rCount));
 
     state.song.measures.forEach(m => {
-      const mNotes = state.song.notes.filter(n => n.measure === m.number);
-      const lCount = mNotes.filter(n => n.hand === 'L').length;
-      const rCount = mNotes.filter(n => n.hand === 'R').length;
       const chordStr = transposeChord(m.chord, state.transpose, state.song.preferFlats);
 
       const btn = document.createElement('button');
@@ -599,8 +608,8 @@
         </div>
         <div class="p-mcard-chord">${chordStr}</div>
         <div class="p-mcard-viz">
-          <div class="p-viz-track"><div class="p-viz-lh" style="width:${Math.min(100, (lCount / maxNotes) * 140)}%"></div></div>
-          <div class="p-viz-track"><div class="p-viz-rh" style="width:${Math.min(100, (rCount / maxNotes) * 140)}%"></div></div>
+          <div class="p-viz-track"><div class="p-viz-lh" style="width:${Math.min(100, (m.lCount / maxNotes) * 140)}%"></div></div>
+          <div class="p-viz-track"><div class="p-viz-rh" style="width:${Math.min(100, (m.rCount / maxNotes) * 140)}%"></div></div>
         </div>
         <div class="p-mcard-prog"><div class="p-mcard-prog-fill"></div></div>
       `;
@@ -704,6 +713,17 @@
     syncMedia(false);
   }
 
+  function trackVoice(v) {
+    if (!v) return;
+    state.activeVoices.push(v);
+    if (state.activeVoices.length > 48) state.activeVoices.shift();
+  }
+
+  // 目前播放範圍的終點拍；循環時不含下一小節的第一拍
+  function endBeat() {
+    return (state.loopRange ? state.loopRange.end : state.song.measures.length) * state.song.beatsPerBar;
+  }
+
   function stopPracticeVoices() {
     for (const v of state.activeVoices) {
       try { v?.release?.(); } catch {}
@@ -712,7 +732,7 @@
   }
 
   function togglePlay() {
-    if (state.isPlaying || state.countInRem > 0) pausePractice();
+    if (state.isPlaying || state.countInTimer) pausePractice();
     else playPractice();
   }
 
@@ -762,7 +782,7 @@
     if (!state.song?.mediaUrl) return;
     const media = state.song.mediaType === 'video' ? $('pRefVideo') : $('pRefAudio');
     if (!media || !media.src) return;
-    const sec = (state.currentBeat / state.song.bpm) * 60;
+    const sec = state.song.mediaStart + (state.currentBeat / state.song.bpm) * 60;
     try {
       media.playbackRate = Math.max(0.25, Math.min(2, state.speedPct / 100));
       if (Math.abs(media.currentTime - sec) > 0.25) media.currentTime = Math.max(0, sec);
@@ -779,7 +799,9 @@
 
   /* ---------- Wait-for-Key Mode ---------- */
   function findNextWaitGroup(prevBeat, nextBeat) {
+    const end = endBeat();
     const cands = state.song.notes.filter(n => {
+      if (n.startBeat >= end) return false;
       if (state.triggered.has(n.id)) return false;
       if (state.handFilter !== 'both' && n.hand !== state.handFilter) return false;
       return n.startBeat >= prevBeat - 0.02 && n.startBeat <= nextBeat + 0.015;
@@ -820,11 +842,24 @@
     $('pWaitBanner').hidden = true;
   }
 
-  function handleUserNoteOn(midi, vel = 0.85) {
+  function handleUserNoteOn(midi, vel = 0.85, source = 'ui') {
     bridge.resumeAudio();
-    state.userPressed.add(midi);
-    const v = bridge.playNote(midi, vel, undefined, 0.9);
-    if (v) state.activeVoices.push(v);
+    if (source !== 'linein') state.userPressed.add(midi); // Line-In 沒有放開事件，亮鍵由 lineInMidis 負責
+
+    // Release any previous voice on same pitch before re-striking
+    for (const voices of [state.userVoices, state.sustainedUserVoices]) {
+      try { voices.get(midi)?.release?.(0.1); } catch {}
+      voices.delete(midi);
+    }
+
+    // If external hardware (MIDI / Line-In) and user enabled "電鋼琴發聲（網頁靜音）", skip browser playback!
+    const isExternal = source === 'midi' || source === 'linein';
+    const shouldSound = !(isExternal && bridge.isLocalMuted()) && source !== 'linein';
+    if (shouldSound) {
+      const v = bridge.playNote(midi, vel, undefined, source === 'midi' ? undefined : 0.9);
+      if (v) state.userVoices.set(midi, v);
+      trackVoice(v);
+    }
 
     if (state.isWaiting && state.waitTargets.has(midi)) {
       state.waitSatisfied.add(midi);
@@ -832,13 +867,36 @@
         for (const n of state.waitNoteObjs) state.triggered.add(n.id);
         clearWaitState();
         state.lastFrameTs = performance.now();
-        syncMedia(true);
+        syncMedia(state.isPlaying);
       }
     }
   }
 
   function handleUserNoteOff(midi) {
     state.userPressed.delete(midi);
+    const v = state.userVoices.get(midi);
+    if (v) {
+      state.userVoices.delete(midi);
+      if (state.sustainDown) {
+        state.sustainedUserVoices.set(midi, v);
+      } else {
+        try { v.release?.(0.2); } catch {}
+      }
+    }
+  }
+
+  function handlePracticeSustain(down) {
+    state.sustainDown = !!down;
+    if (!state.sustainDown) {
+      for (const [m, v] of state.sustainedUserVoices) {
+        state.sustainedUserVoices.delete(m);
+        try { v.release?.(0.22); } catch {}
+      }
+    }
+  }
+
+  function releaseAllUser() {
+    for (const m of [...state.userPressed]) handleUserNoteOff(m);
   }
 
   /* ---------- 60fps Render & Audio Trigger Loop ---------- */
@@ -862,6 +920,14 @@
     const c = ctx2d;
     const w = state.cWidth;
     const h = state.cHeight;
+    // 畫面沒變就不重畫（暫停或等待按鍵時省電）
+    const sig = [
+      state.currentBeat, w, h, state.dpr, state.loopRange?.start, state.loopRange?.end,
+      state.transpose, state.handFilter, state.isWaiting, ...state.waitTargets,
+    ].join();
+    if (sig === drawnSig && state.song === drawnSong) return;
+    drawnSig = sig;
+    drawnSong = state.song;
     const bpb = state.song.beatsPerBar;
     const beatsVisible = 7.5;
     const pxPerBeat = h / beatsVisible;
@@ -930,7 +996,8 @@
 
     for (const note of state.song.notes) {
       const noteEnd = note.startBeat + note.duration;
-      if (noteEnd < minB || note.startBeat > maxB) continue;
+      if (note.startBeat > maxB) break; // notes 依 startBeat 排序
+      if (noteEnd < minB) continue;
 
       const sm = shiftMidi(note.midi);
       const geo = layout.keys.get(sm);
@@ -1026,13 +1093,13 @@
     for (const [midi, el] of keyEls) {
       el.classList.toggle('active-L', activeL.has(midi));
       el.classList.toggle('active-R', activeR.has(midi));
-      el.classList.toggle('active-user', state.userPressed.has(midi));
+      el.classList.toggle('active-user', state.userPressed.has(midi) || state.lineInMidis.has(midi));
       el.classList.toggle('wait-target', state.isWaiting && state.waitTargets.has(midi) && !state.waitSatisfied.has(midi));
     }
 
     const fmt = s => s.size ? [...s].sort((a, b) => a - b).map(m => midiToName(m, state.song.preferFlats)).join(' · ') : '—';
-    $('pLhKeys').textContent = fmt(activeL);
-    $('pRhKeys').textContent = fmt(activeR);
+    setText($('pLhKeys'), fmt(activeL));
+    setText($('pRhKeys'), fmt(activeR));
 
     updateTelemetry(forceScroll);
   }
@@ -1131,22 +1198,20 @@
           if (!state.isWaiting) {
             state.currentBeat = nextBeat;
             const secPerBeat = 60 / effBpm;
+            const end = endBeat();
             for (const note of state.song.notes) {
+              if (note.startBeat >= end) break;
               if (state.triggered.has(note.id)) continue;
               if (note.startBeat >= prevBeat - 0.04 && note.startBeat <= state.currentBeat + 0.015) {
                 state.triggered.add(note.id);
                 if (state.handFilter !== 'both' && note.hand !== state.handFilter) continue;
                 const velScale = state.videoAudioOn && state.song.mediaUrl ? 0.45 : 1.0;
-                const v = bridge.playNote(shiftMidi(note.midi), note.velocity * velScale, undefined, Math.max(0.16, note.duration * secPerBeat));
-                if (v) {
-                  state.activeVoices.push(v);
-                  if (state.activeVoices.length > 48) state.activeVoices.shift();
-                }
+                trackVoice(bridge.playNote(shiftMidi(note.midi), note.velocity * velScale, undefined, Math.max(0.16, note.duration * secPerBeat)));
               }
             }
 
             // Metronome
-            if (state.metronomeOn) {
+            if (state.metronomeOn && state.currentBeat < end) {
               const bf = Math.floor(state.currentBeat);
               if (bf > state.lastMetroBeat) {
                 state.lastMetroBeat = bf;
@@ -1155,12 +1220,9 @@
             }
 
             // Loop or end
-            const bpb = state.song.beatsPerBar;
-            const totalB = state.song.measures.length * bpb;
             if (state.loopRange) {
-              const sB = (state.loopRange.start - 1) * bpb;
-              const eB = state.loopRange.end * bpb;
-              if (state.currentBeat >= eB) {
+              const sB = (state.loopRange.start - 1) * state.song.beatsPerBar;
+              if (state.currentBeat >= end) {
                 state.loopCount++;
                 if (state.autoRamp && state.speedPct < 100) setSpeed(Math.min(100, state.speedPct + 5));
                 state.currentBeat = sB;
@@ -1169,7 +1231,7 @@
                 updateLoopUI();
                 syncMedia(true);
               }
-            } else if (state.currentBeat >= totalB) {
+            } else if (state.currentBeat >= end) {
               state.currentBeat = 0;
               state.triggered.clear();
               state.lastMetroBeat = -1;
@@ -1179,6 +1241,7 @@
         }
       }
 
+      if (state.lineInActive) processLineInFrame();
       updateKeyboardAndTelemetry(false);
       drawWaterfall();
     }
@@ -1186,38 +1249,204 @@
     requestAnimationFrame(tickLoop);
   }
 
-  /* ---------- Web MIDI (On-Demand Click Only) ---------- */
-  async function connectWebMIDI() {
-    if (!navigator.requestMIDIAccess) {
-      $('pMidiLabel').textContent = '不支援 MIDI';
+  /* ---------- Line-In Real-Time Pitch / Chord Detection (Goertzel + FFT) ---------- */
+  let lineInStream = null;
+  let lineInNode = null;
+  let lineInAnalyser = null;
+  let lineInTimeBuf = null;
+  let lineInFreqBuf = null;
+  let lineInReq = 0; // 等待授權期間若已關閉，用來丟棄過期的串流
+  const lineInHitStreaks = new Map();
+  let hann = new Float32Array(0);
+
+  function midiToFreq(m) {
+    return 440 * Math.pow(2, (m - 69) / 12);
+  }
+
+  function goertzelMag(samples, freq, sr) {
+    const N = samples.length;
+    const k = (N * freq) / sr;
+    const omega = (2 * Math.PI * k) / N;
+    const coeff = 2 * Math.cos(omega);
+    if (hann.length !== N) hann = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N));
+    let s0 = 0, s1 = 0, s2 = 0;
+    for (let i = 0; i < N; i++) {
+      s0 = samples[i] * hann[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    const p = Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
+    return Math.sqrt(p) / N;
+  }
+
+  function probeTargetNoteSNR(samples, midi, sr) {
+    const N = samples.length;
+    const f0 = midiToFreq(midi);
+    const minGuardHz = (2.25 * sr) / N; // cleanly outside Hann window main lobe
+    const g0 = Math.max(f0 * 0.045, minGuardHz);
+    const e0 = goertzelMag(samples, f0, sr);
+    const fl0 = f0 - g0 > 20 ? goertzelMag(samples, f0 - g0, sr) : e0;
+    const fh0 = goertzelMag(samples, f0 + g0, sr);
+    const floor0 = Math.min(fl0, fh0) * 0.6 + (fl0 + fh0) * 0.2 + 1e-6;
+    const snr0 = e0 / floor0;
+
+    let e2 = 0, snr2 = 0;
+    if (f0 * 2 < sr * 0.42) {
+      const f2 = f0 * 2;
+      const g2 = Math.max(f2 * 0.045, minGuardHz);
+      e2 = goertzelMag(samples, f2, sr);
+      const fl2 = goertzelMag(samples, f2 - g2, sr);
+      const fh2 = goertzelMag(samples, f2 + g2, sr);
+      const floor2 = Math.min(fl2, fh2) * 0.6 + (fl2 + fh2) * 0.2 + 1e-6;
+      snr2 = e2 / floor2;
+    }
+    return {
+      signal: e0 + 0.45 * e2,
+      snr: Math.max(snr0, snr2 * 0.85),
+    };
+  }
+
+  function processLineInFrame() {
+    if (!state.lineInActive || !lineInAnalyser) return;
+    lineInAnalyser.getFloatTimeDomainData(lineInTimeBuf);
+    const sr = lineInAnalyser.context.sampleRate;
+
+    // 1. Update VU Meter
+    const { rms } = bridge.paintVu($('pVuFill'), lineInTimeBuf);
+
+    const sens = Number($('pLineInSens')?.value || 6); // 1..10 (higher = more sensitive)
+    const rmsGate = 0.004 + (11 - sens) * 0.0022;
+    const snrGate = 2.0 + (11 - sens) * 0.22;
+
+    if (rms < rmsGate) {
+      state.lineInMidis.clear();
+      lineInHitStreaks.clear();
+      $('pLineInDetected').textContent = '偵測音高：—';
       return;
     }
-    try {
-      const access = await navigator.requestMIDIAccess();
-      const bind = () => {
-        const inputs = [...access.inputs.values()];
-        if (inputs.length) {
-          $('pMidiDot').classList.add('connected');
-          $('pMidiLabel').textContent = inputs[0].name?.slice(0, 12) || 'MIDI 已連線';
-          inputs.forEach(inp => {
-            inp.onmidimessage = msg => {
-              const [st, note, vel] = msg.data;
-              const cmd = st & 0xf0;
-              if (cmd === 0x90 && vel > 0) handleUserNoteOn(note, vel / 127);
-              else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) handleUserNoteOff(note);
-            };
-          });
+
+    // Use full 4096 samples (~85-93ms) so bass notes down to C2 (65 Hz) resolve cleanly
+    const slice = lineInTimeBuf;
+
+    // 2. Wait Mode: Targeted Multi-Note Verification (accurate for 2-hand chords!)
+    if (state.isWaiting && state.waitTargets.size > 0) {
+      const detected = [];
+      for (const targetMidi of state.waitTargets) {
+        if (state.waitSatisfied.has(targetMidi)) continue;
+        const { signal, snr } = probeTargetNoteSNR(slice, targetMidi, sr);
+        if (signal > rmsGate * 0.22 && snr > snrGate) {
+          const streak = (lineInHitStreaks.get(targetMidi) || 0) + 1;
+          lineInHitStreaks.set(targetMidi, streak);
+          detected.push(targetMidi);
+          if (streak >= 2) {
+            handleUserNoteOn(targetMidi, Math.min(0.95, 0.5 + rms * 2), 'linein');
+          }
         } else {
-          $('pMidiDot').classList.remove('connected');
-          $('pMidiLabel').textContent = '未偵測到 MIDI 琴';
+          lineInHitStreaks.set(targetMidi, 0);
         }
-      };
-      bind();
-      access.onstatechange = bind;
+      }
+      state.lineInMidis = new Set(detected);
+      $('pLineInDetected').textContent = detected.length
+        ? `偵測目標音：${detected.map(m => midiToName(m, state.song?.preferFlats)).join(' + ')}`
+        : '等待目標音…';
+      return;
+    }
+
+    // 3. Free-Play Mode: FFT spectral peak scan across C2..C6
+    lineInAnalyser.getFloatFrequencyData(lineInFreqBuf);
+    const binHz = sr / lineInAnalyser.fftSize;
+    const peaks = [];
+    for (let m = 36; m <= 84; m++) {
+      const bin = Math.round(midiToFreq(m) / binHz);
+      if (bin < 2 || bin >= lineInFreqBuf.length - 2) continue;
+      const db = Math.max(lineInFreqBuf[bin], lineInFreqBuf[bin - 1], lineInFreqBuf[bin + 1]);
+      const localFloor = (lineInFreqBuf[Math.max(1, bin - 4)] + lineInFreqBuf[Math.min(lineInFreqBuf.length - 1, bin + 4)]) * 0.5;
+      const minDb = -66 + (11 - sens) * 2.5;
+      if (db > minDb && db - localFloor > 7.5) {
+        peaks.push({ midi: m, db });
+      }
+    }
+    peaks.sort((a, b) => b.db - a.db);
+    const picked = [];
+    for (const p of peaks) {
+      if (picked.length >= 3) break;
+      const isOvertone = picked.some(k =>
+        (p.midi === k.midi + 12 && p.db < k.db - 3) ||
+        (p.midi === k.midi + 19 && p.db < k.db - 6)
+      );
+      if (!isOvertone) picked.push(p);
+    }
+    state.lineInMidis = new Set(picked.map(p => p.midi));
+    $('pLineInDetected').textContent = picked.length
+      ? `偵測音高：${picked.map(p => midiToName(p.midi, state.song?.preferFlats)).join(' · ')}`
+      : '偵測音高：—';
+  }
+
+  function stopLineIn() {
+    lineInReq++;
+    state.lineInActive = false;
+    state.lineInMidis.clear();
+    lineInHitStreaks.clear();
+    if (lineInNode) {
+      try { lineInNode.disconnect(); } catch {}
+      lineInNode = null;
+    }
+    lineInAnalyser = null;
+    if (lineInStream) {
+      lineInStream.getTracks().forEach(t => t.stop());
+      lineInStream = null;
+    }
+    $('pLineInDot')?.classList.remove('linein-on');
+    if ($('pLineInLabel')) $('pLineInLabel').textContent = 'Line-In 偵測';
+    if ($('pLineInBar')) $('pLineInBar').hidden = true;
+    if ($('pVuFill')) $('pVuFill').style.width = '0%';
+  }
+
+  async function toggleLineIn() {
+    if (state.lineInActive) {
+      stopLineIn();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      $('pLineInLabel').textContent = '不支援 Line-In';
+      return;
+    }
+    const req = ++lineInReq;
+    try {
+      const ctx = bridge.getAudioContext();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const stream = await navigator.mediaDevices.getUserMedia(bridge.buildAudioConstraints());
+      if (req !== lineInReq) { stream.getTracks().forEach(t => t.stop()); return; }
+      lineInStream = stream;
+      bridge.refreshAudioInputs();
+
+      lineInNode = ctx.createMediaStreamSource(lineInStream);
+      lineInAnalyser = ctx.createAnalyser();
+      lineInAnalyser.fftSize = 4096;
+      lineInAnalyser.smoothingTimeConstant = 0.2;
+      lineInNode.connect(lineInAnalyser); // Never connect to destination -> zero feedback!
+
+      lineInTimeBuf = new Float32Array(lineInAnalyser.fftSize);
+      lineInFreqBuf = new Float32Array(lineInAnalyser.frequencyBinCount);
+      state.lineInActive = true;
+
+      $('pLineInDot')?.classList.add('linein-on');
+      $('pLineInLabel').textContent = 'Line-In 偵測中';
+      $('pLineInBar').hidden = false;
     } catch {
-      $('pMidiLabel').textContent = 'MIDI 權限取消';
+      if (req !== lineInReq) return;
+      stopLineIn();
+      $('pLineInLabel').textContent = '無法開啟輸入';
     }
   }
+
+  // Subscribe to Global Web MIDI events from app.js
+  bridge.onMidiEvent(ev => {
+    if (ev.type === 'noteon') handleUserNoteOn(ev.midi, ev.vel, 'midi');
+    else if (ev.type === 'noteoff') handleUserNoteOff(ev.midi);
+    else if (ev.type === 'sustain') handlePracticeSustain(ev.down);
+    else if (ev.type === 'reset') { releaseAllUser(); handlePracticeSustain(false); }
+  });
 
   /* ---------- Event Wiring ---------- */
   $('viewScoreBtn').addEventListener('click', () => setView('score'));
@@ -1244,7 +1473,14 @@
     e.target.value = '';
   });
 
-  $('pMidiBtn').addEventListener('click', connectWebMIDI);
+  $('pLineInBtn')?.addEventListener('click', toggleLineIn);
+  $('pAudioInSelect')?.addEventListener('change', e => {
+    bridge.setSelectedAudioDevice(e.target.value);
+    if (state.lineInActive) {
+      stopLineIn();
+      toggleLineIn();
+    }
+  });
   $('pToggleVideoAudio').addEventListener('click', () => {
     state.videoAudioOn = !state.videoAudioOn;
     syncMediaMute();
@@ -1296,6 +1532,7 @@
       state.handFilter = btn.dataset.hand;
       document.querySelectorAll('.p-hand-btn').forEach(b => b.classList.toggle('active', b === btn));
       clearWaitState();
+      syncMedia(state.isPlaying);
     });
   });
 
@@ -1304,6 +1541,7 @@
       state.practiceMode = btn.dataset.mode;
       document.querySelectorAll('.p-mode-btn').forEach(b => b.classList.toggle('active', b === btn));
       clearWaitState();
+      syncMedia(state.isPlaying);
     });
   });
 
@@ -1314,6 +1552,8 @@
     } else {
       state.transpose = state.transpose >= 5 ? -5 : state.transpose + 1;
     }
+    clearWaitState(); // 目標音要用新的調重算
+    syncMedia(state.isPlaying);
     updateTransposeBtn();
     renderMeasureStrip();
     updateLoopUI();
@@ -1333,12 +1573,12 @@
 
   // Keyboard shortcuts when in Practice Mode
   window.addEventListener('keydown', e => {
-    if (state.view !== 'practice' || e.repeat) return;
+    if (state.view !== 'practice' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.target.closest?.('input,select,textarea')) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); return; }
     if (e.code === 'ArrowLeft') { e.preventDefault(); $('pPrevBarBtn').click(); return; }
     if (e.code === 'ArrowRight') { e.preventDefault(); $('pNextBarBtn').click(); return; }
-    if (e.code === 'KeyL' && !e.metaKey && !e.ctrlKey) { $('pLoopToggleBtn').click(); return; }
+    if (e.code === 'KeyL') { $('pLoopToggleBtn').click(); return; }
     const midi = KBD_TO_MIDI[e.code];
     if (midi !== undefined) {
       e.preventDefault();
@@ -1346,10 +1586,10 @@
     }
   });
   window.addEventListener('keyup', e => {
-    if (state.view !== 'practice') return;
     const midi = KBD_TO_MIDI[e.code];
     if (midi !== undefined) handleUserNoteOff(midi);
   });
+  window.addEventListener('blur', releaseAllUser);
 
   window.addEventListener('resize', () => {
     if (state.view === 'practice') resizeCanvas();
@@ -1357,17 +1597,18 @@
 
   // Stay synced with score edits / Basic Pitch transcriptions
   bridge.onScoreChange(sc => {
-    if (sc) syncFromBridgeScore(true);
+    if (sc && state.view === 'practice') syncFromBridgeScore(true); // 寫譜時不用同步，切過來時 setView 會做
   });
+  let bannerTimer = 0;
+  let warnUntil = 0;
   bridge.onStatusChange(st => {
     const banner = $('pAnalysisBanner');
-    if (st.working) {
-      banner.hidden = false;
-      if (st.text) $('pAnalysisText').textContent = st.text;
-      if (st.prog !== undefined) $('pAnalysisBar').style.width = `${st.prog}%`;
-    } else if (st.prog === 100 || st.working === false) {
-      setTimeout(() => { if (!bridge.isWorking()) banner.hidden = true; }, 700);
-    }
+    if (st.text) $('pAnalysisText').textContent = st.text;
+    if (st.prog !== undefined) $('pAnalysisBar').style.width = `${st.prog}%`;
+    if (st.text) warnUntil = st.warn ? Date.now() + 6000 : 0; // 錯誤訊息多留幾秒，不然練琴模式看不到
+    if (st.working || st.warn) banner.hidden = false;
+    clearTimeout(bannerTimer);
+    if (!st.working) bannerTimer = setTimeout(() => { banner.hidden = true; }, Math.max(700, warnUntil - Date.now()));
   });
 
   // Initialize
@@ -1379,5 +1620,9 @@
     state,
     setView,
     loadPreset,
+    probeTargetNoteSNR,
+    handleUserNoteOn,
+    handleUserNoteOff,
+    handlePracticeSustain,
   };
 })();
