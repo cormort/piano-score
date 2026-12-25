@@ -974,7 +974,7 @@ input[type="range"] {
   border-radius: 6px;
   box-shadow: var(--paper-shadow);
   padding: clamp(18px, 4vw, 48px) clamp(14px, 3.5vw, 44px);
-  min-height: 520px;
+  /* 不可設固定 min-height：會關掉 aspect-ratio 隨內容撐高，長譜會超出紙面 */
   aspect-ratio: 210 / 297;
   transition: outline-color 0.15s ease;
 }
