@@ -479,7 +479,7 @@
     });
     select(null);
     const keyLabel = KEYS.find(k => k[0] === score.fifths)[1];
-    $('info').textContent = `${score.bars} 小節 · ${score.notes.length} 音 · ${keyLabel}${$('key').value === 'auto' ? '（自動）' : ''}`;
+    $('info').textContent = `${score.bars} 小節 · ${score.notes.length} 音 · ${keyLabel}${$('key').value === 'auto' ? '（自動）' : ''} · ${saveDraft() ? '已自動存檔' : '⚠ 無法自動存檔，請匯出'}`;
     for (const id of ['printBtn', 'xmlBtn', 'midBtn', 'playBtn', 'goPracticeBtn']) {
       if ($(id)) $(id).disabled = false;
     }
@@ -788,8 +788,45 @@
 
   function redraw() {
     if (rawNotes.length) render();
-    else { score = null; blankSheet(); }
+    else { score = null; blankSheet(); saveDraft(); }
     showPos();
+  }
+
+  /* ---------- 自動存檔 ---------- */
+  // ponytail: 只存最近一份譜；要同時留多份再改成清單
+  const DRAFT_KEY = 'piano-score-draft';
+  const DRAFT_FIELDS = ['title', 'bpm', 'key', 'grid', 'meter', 'split', 'perLine'];
+
+  function saveDraft() {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        notes: rawNotes.map(({ id, ...n }) => n),
+        origin,
+        cursor,
+        barLens,
+        fields: Object.fromEntries(DRAFT_FIELDS.map(id => [id, $(id).value])),
+      }));
+      return true;
+    } catch { return false; }
+  }
+
+  function restoreDraft() {
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY));
+      if (!d?.notes.length) return;
+      if (![...$('meter').options].some(o => o.value === d.fields.meter)) $('meter').add(new Option(d.fields.meter));
+      for (const id of DRAFT_FIELDS) $(id).value = d.fields[id];
+      rawNotes = d.notes.map(makeNote);
+      origin = d.origin;
+      cursor = d.cursor;
+      barLens = d.barLens;
+      labelKeys();
+      render();
+      setStatus(`已還原上次的「${d.fields.title}」，可以接著寫。`);
+    } catch (e) {
+      console.error(e);
+      setStatus('上次自動存檔的譜讀不回來。', true);
+    }
   }
 
   function heads() {
@@ -866,6 +903,7 @@
     adopt();
     cursor = Math.max(0, cursor + d);
     chordAt = null;
+    if (rawNotes.length) saveDraft();
     showPos();
   }
 
@@ -1699,6 +1737,7 @@
     })).sort((a, b) => a.t - b.t || a.p - b.p);
     render();
     cursor = score ? score.starts[score.bars] : 0;
+    saveDraft();
     showPos();
     setStatus(`已載入示範曲：${preset.title}（可直接在五線譜編輯列印，或切換瀑布流循環練琴）`);
   }
@@ -1898,9 +1937,11 @@
 
   setMode();
   labelKeys();
-  if (window.ABCJS) blankSheet();
+  if (window.ABCJS) { blankSheet(); restoreDraft(); }
   else setStatus('畫譜程式沒有載入，請檢查網路後重新整理。', true);
   showPos();
+  // 彈到一半就關頁或重新整理：先把這段寫進譜，render 會存檔
+  window.addEventListener('pagehide', () => { if (live) stopLive(); });
 
   window.__test = {
     transcribe,
